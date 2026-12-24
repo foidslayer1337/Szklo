@@ -165,6 +165,38 @@ fn files_and_render() {
             a.render(&mut canvas, width, height);
             canvas.update(true, true);
         }
+        a.select(0, false, false);
+        a.act(OpenWith);
+        assert!(a.chooser.is_none());
+        a.select(1, false, false);
+        a.menu = Some((220, 330));
+        c.begin(false, (0, 0));
+        a.render(&mut c, 1140, 740);
+        assert!(c.hits.iter().any(|(_, act)| *act == OpenWith));
+        a.act(OpenWith);
+        for _ in 0..500 {
+            a.poll();
+            c.begin(false, (0, 0));
+            a.render(&mut c, 1140, 740);
+            if c.hits.iter().any(|(_, act)| *act == UseApp(0)) {
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(10))
+        }
+        assert!(c.hits.iter().any(|(_, act)| *act == UseApp(0)));
+        assert!(c.hits.iter().any(|(_, act)| *act == BrowseApp));
+        c.update(true, false);
+        if let Some(p) = std::env::var_os("SZKLO_OPEN_FRAME") {
+            fs::write(p, c.pixels()).unwrap()
+        }
+        a.key(27);
+        assert!(a.chooser.is_none() && a.dialog.is_none());
+        a.select(0, false, false);
+        a.select(3, false, true);
+        a.select(8, true, false);
+        a.act(OpenWith);
+        assert!(a.chooser.is_none());
+        a.scroll = 2;
         a.refresh();
         for _ in 0..200 {
             a.poll();

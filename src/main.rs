@@ -24,6 +24,7 @@ use glass::*;
 mod builtin;
 mod drag;
 mod icons;
+mod open_with;
 mod preview;
 mod tabs;
 use tabs::*;
@@ -84,6 +85,11 @@ enum Act {
     Max,
     Close,
     Open,
+    OpenWith,
+    UseApp(usize),
+    BrowseApp,
+    AppStep(bool),
+    AppPage(bool),
     Copy,
     Cut,
     Paste,
@@ -100,6 +106,8 @@ enum Act {
 }
 use Act::*;
 enum Event {
+    Apps(u64, Vec<String>),
+    LaunchFailed,
     IconReady(String, Option<icons::Icon>),
     Changed(usize),
     List(usize, std::io::Result<Vec<Item>>),
@@ -162,6 +170,8 @@ struct App {
     menu: Option<(i32, i32)>,
     pin_menu: Option<usize>,
     dialog: Option<Act>,
+    chooser: Option<open_with::Chooser>,
+    recent_apps: std::collections::BTreeMap<std::ffi::OsString, PathBuf>,
     input: String,
     replace: bool,
     cursor: usize,
@@ -252,6 +262,8 @@ impl App {
             menu: None,
             pin_menu: None,
             dialog: None,
+            chooser: None,
+            recent_apps: Default::default(),
             input: String::new(),
             replace: false,
             cursor: 0,
@@ -331,6 +343,7 @@ impl App {
         self.loading = true;
         self.menu = None;
         self.dialog = None;
+        self.chooser = None;
         let (p, hidden, dl, sort, rev, sizes, tx) = (
             self.path.clone(),
             self.hidden,
@@ -436,6 +449,18 @@ impl App {
                     }
                 }
                 Event::Size(g, n, s) if !cancelled(g) => self.items[n].size = s,
+                Event::Apps(id, names) => {
+                    if let Some(p) = self.chooser.as_mut().filter(|p| p.id == id) {
+                        p.ready(names)
+                    }
+                }
+                Event::LaunchFailed => {
+                    self.note = tr(
+                        "Nie udało się otworzyć pliku w tej aplikacji",
+                        "Could not open the file in this app",
+                    )
+                    .into()
+                }
                 Event::Done(r) => {
                     self.busy = false;
                     self.refresh();
@@ -624,6 +649,7 @@ impl App {
                 self.load()
             }
             All => self.sel = self.indices.iter().copied().collect(),
+            OpenWith | BrowseApp | UseApp(_) | AppStep(_) | AppPage(_) => self.app_action(a),
             Open => {
                 if let Some(i) = one {
                     if i.dir {
@@ -702,7 +728,10 @@ impl App {
                     self.work(move || clip::paste(paths, p, cut).map_err(|e| e.to_string()))
                 }
             }
-            Cancel => self.dialog = None,
+            Cancel => {
+                self.dialog = None;
+                self.chooser = None;
+            }
             Confirm => match self.dialog.take() {
                 Some(Address) => {
                     let p = PathBuf::from(self.input.trim().trim_matches('"'));
@@ -1094,6 +1123,9 @@ impl App {
             let mut cmds = vec![];
             if selected {
                 cmds.push(("\u{e8e5}", tr("Otwórz", "Open"), Open));
+                if self.sel.len() == 1 && self.target().is_none() {
+                    cmds.push(("\u{e8a7}", tr("Otwórz za pomocą…", "Open with…"), OpenWith))
+                }
                 cmds.push((
                     "\u{e71b}",
                     tr("Kopiuj jako ścieżkę", "Copy as path"),
@@ -1169,6 +1201,12 @@ impl App {
         }
         if let Some(a) = self.dialog {
             c.hits.clear();
+            if a == OpenWith {
+                if let Some(p) = &self.chooser {
+                    p.draw(c, w, h)
+                }
+                return;
+            }
             if a == Settings {
                 self.settings(c, w, h);
                 return;
@@ -1305,6 +1343,24 @@ impl App {
     }
 
     unsafe fn key(&mut self, k: u32) {
+        if let Some(p) = &self.chooser {
+            let action = match k {
+                27 => Cancel,
+                33 => AppPage(false),
+                34 => AppPage(true),
+                38 => AppStep(false),
+                40 | 9 => AppStep(true),
+                13 => p.current(),
+                _ => return,
+            };
+            self.act(action);
+            return;
+        }
+        if self.dialog.is_none() && !self.searching && down(17) && down(16) && k == 79 {
+            self.act(OpenWith);
+            return;
+        }
+
         let ctrl = down(17);
         let shift = down(16);
         if self.dialog.is_none()
@@ -1320,6 +1376,7 @@ impl App {
                 return;
             }
             self.dialog = None;
+            self.chooser = None;
             self.menu = None;
             self.sel.clear();
             return;
@@ -1842,6 +1899,7 @@ unsafe extern "system" fn procwin(hwnd: HWND, m: u32, w: usize, l: isize) -> isi
                 a.mouse = (x, y);
                 a.click(m)
             }
+            WM_MOUSEWHEEL if a.chooser.is_some() => a.act(AppPage(((w >> 16) as i16) < 0)),
             WM_MOUSEWHEEL if a.dialog.is_none() => {
                 a.wheel -= (w >> 16) as i16 as isize;
                 let delta = a.wheel / 40;

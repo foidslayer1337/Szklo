@@ -34,7 +34,7 @@ impl Drop for Id {
         unsafe { CoTaskMemFree(self.0.cast()) }
     }
 }
-unsafe fn object(paths: &[PathBuf]) -> Result<IDataObject> {
+pub(super) unsafe fn object(paths: &[PathBuf]) -> Result<IDataObject> {
     let ids = paths
         .iter()
         .map(|p| Id::new(p))
