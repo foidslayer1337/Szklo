@@ -1,0 +1,10 @@
+# Source guide
+
+- `main.rs` owns the Win32 message loop, keyboard handling, preferences and rendering orchestration.
+- `tabs.rs` stores navigation state for inactive tabs and draws the tab strip.
+- `drag.rs` routes OLE drag events to native Windows Shell drop targets.
+- `clip.rs` handles clipboard formats and file operations for paste.
+- `model.rs` scans directories, groups Downloads by day and calculates folder sizes.
+- `paint.rs` manages the GDI back buffer, row reuse and alpha compositing.
+- `glass.rs` contains the appearance and language controls.
+- `tests.rs` exercises file operations, rendering, tabs and shell integration.
