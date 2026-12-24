@@ -3,12 +3,13 @@
 <p align="center">A native Windows 11 file manager built in Rust. Browse in tabs, drag files between folders and tune the glass effect to suit your desktop.</p>
 <p align="center"><a href="https://github.com/foidslayer1337/Szklo/raw/refs/heads/main/Szklo.exe"><strong>Download Szkło for Windows x64</strong></a> · <a href="#keyboard-shortcuts">Keyboard shortcuts</a> · <a href="#build-and-test">Build from source</a></p>
 
-## What's new in 0.4.2
+## What's new in 0.5.0
 
-- The executable, window and title bar share a new folder icon with ten embedded sizes.
-- Built-in file icons work offline. You can also choose monochrome symbols or Windows file associations.
-- The window releases its drawing buffer while idle. Optional Windows icon lookups run in a temporary process so the main window can stay small.
+Right-click a single file and select **Open with…** or press **Ctrl+Shift+O**. The built-in chooser lists Windows apps associated with the file extension. Click an app to open the file once. Windows defaults stay unchanged.
 
+- Use the arrow keys to select an app, Enter to open and Esc to cancel. Scroll or use Page Up and Page Down to browse longer lists.
+- **Choose an app from disk…** opens the Windows file picker for an executable. Select a trusted program that accepts a file path as its argument. Szkło remembers the last successful manual launch per extension for this session, up to 32 entries.
+- Discovery runs on demand on a background thread. The chooser releases its list when closed.
 
 ## Getting started
 
@@ -39,6 +40,7 @@ Settings and pins are stored in `%LOCALAPPDATA%\Szklo\ustawienia.txt`. Existing 
 
 | Keys | Action |
 | --- | --- |
+| Ctrl+Shift+O | Open the selected file with another app |
 | Ctrl+T / Ctrl+W | Open a tab / close the active tab |
 | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
 | Ctrl+1 through Ctrl+8 / Ctrl+9 | Select a numbered tab / the last tab |
