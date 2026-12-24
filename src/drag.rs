@@ -1,4 +1,12 @@
 use super::*;
+use windows::Win32::{
+    Foundation::POINT as ShellPoint,
+    System::Com::{CoCreateInstance as create_helper, CLSCTX_INPROC_SERVER as INPROC},
+    UI::Shell::{CLSID_DragDropHelper, IDropTargetHelper},
+};
+fn point(p: &POINTL) -> ShellPoint {
+    ShellPoint { x: p.x, y: p.y }
+}
 use windows::{
     core::{implement, Ref, Result, PCWSTR},
     Win32::{
@@ -6,7 +14,7 @@ use windows::{
         System::{Com::IDataObject, Ole::*, SystemServices::MODIFIERKEYS_FLAGS as Keys},
         UI::Shell::{
             BHID_DataObject, Common::ITEMIDLIST, ILCreateFromPathW, IShellFolder,
-            SHCreateShellItemArrayFromIDLists, SHDoDragDrop, SHGetDesktopFolder,
+            SHCreateShellItemArrayFromIDLists, SHGetDesktopFolder,
         },
     },
 };
@@ -41,12 +49,15 @@ unsafe fn folder(hwnd: HWND, p: &Path) -> Result<IDropTarget> {
 }
 pub unsafe fn start(hwnd: HWND, paths: &[PathBuf]) -> Result<()> {
     let data = object(paths)?;
-    SHDoDragDrop(
-        Some(Window(hwnd)),
+    let source = preview::source(hwnd, paths);
+    let mut effect = DROPEFFECT_NONE;
+    DoDragDrop(
         &data,
-        None,
+        &source,
         DROPEFFECT_COPY | DROPEFFECT_MOVE,
-    )?;
+        &mut effect,
+    )
+    .ok()?;
     Ok(())
 }
 impl App {
@@ -84,10 +95,17 @@ struct State {
 }
 #[implement(IDropTarget)]
 struct Router {
+    helper: std::cell::OnceCell<Option<IDropTargetHelper>>,
+    external: std::cell::Cell<bool>,
     hwnd: Window,
     state: RefCell<State>,
 }
 impl Router_Impl {
+    unsafe fn visual(&self) -> Option<&IDropTargetHelper> {
+        self.helper
+            .get_or_init(|| create_helper(&CLSID_DragDropHelper, None, INPROC).ok())
+            .as_ref()
+    }
     unsafe fn highlight(&self, pt: Option<&POINTL>) -> Option<PathBuf> {
         APP.with(|app| {
             let mut borrow = app.try_borrow_mut().ok()?;
@@ -159,13 +177,38 @@ impl IDropTarget_Impl for Router_Impl {
             data: Some(d.ok()?.clone()),
             ..Default::default()
         };
-        unsafe { self.route(k, p, e, false) }
+        unsafe {
+            self.route(k, p, e, false)?;
+            self.external.set(APP.with(|cell| {
+                cell.try_borrow()
+                    .is_ok_and(|s| s.as_ref().is_some_and(|a| !a.dragging))
+            }));
+            if self.external.get() {
+                if let Some(h) = self.visual() {
+                    let _ = h.DragEnter(self.hwnd, d.ok()?, &point(p), *e);
+                }
+            }
+            Ok(())
+        }
     }
     fn DragOver(&self, k: Keys, p: &POINTL, e: *mut DROPEFFECT) -> Result<()> {
-        unsafe { self.route(k, p, e, false) }
+        unsafe {
+            self.route(k, p, e, false)?;
+            if self.external.get() {
+                if let Some(h) = self.visual() {
+                    let _ = h.DragOver(&point(p), *e);
+                }
+            }
+            Ok(())
+        }
     }
     fn DragLeave(&self) -> Result<()> {
         unsafe {
+            if self.external.replace(false) {
+                if let Some(h) = self.visual() {
+                    let _ = h.DragLeave();
+                }
+            }
             self.highlight(None);
             if let Ok(mut s) = self.state.try_borrow_mut() {
                 if let Some(t) = s.target.take() {
@@ -176,9 +219,14 @@ impl IDropTarget_Impl for Router_Impl {
             Ok(())
         }
     }
-    fn Drop(&self, _: Ref<IDataObject>, k: Keys, p: &POINTL, e: *mut DROPEFFECT) -> Result<()> {
+    fn Drop(&self, d: Ref<IDataObject>, k: Keys, p: &POINTL, e: *mut DROPEFFECT) -> Result<()> {
         unsafe {
             let result = self.route(k, p, e, true);
+            if self.external.replace(false) {
+                if let (Some(h), Ok(data)) = (self.visual(), d.ok()) {
+                    let _ = h.Drop(data, &point(p), *e);
+                }
+            }
             self.highlight(None);
             if let Ok(mut s) = self.state.try_borrow_mut() {
                 *s = State::default()
@@ -189,6 +237,8 @@ impl IDropTarget_Impl for Router_Impl {
 }
 pub unsafe fn register(hwnd: HWND) -> Result<()> {
     let target: IDropTarget = Router {
+        helper: std::cell::OnceCell::new(),
+        external: std::cell::Cell::new(false),
         hwnd: Window(hwnd),
         state: RefCell::default(),
     }

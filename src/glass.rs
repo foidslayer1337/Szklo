@@ -2,6 +2,7 @@ use super::*;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Style {
     pub mode: u8,
+    pub icons: u8,
     pub shade: u8,
     pub shine: u8,
 }
@@ -9,6 +10,7 @@ impl Default for Style {
     fn default() -> Self {
         Self {
             mode: 0,
+            icons: 0,
             shade: 32,
             shine: 52,
         }
@@ -22,6 +24,7 @@ impl Style {
             mode: v.next().flatten().filter(|n| *n < 4).unwrap_or(d.mode),
             shade: v.next().flatten().unwrap_or(d.shade).min(100),
             shine: v.next().flatten().unwrap_or(d.shine).min(100),
+            icons: v.next().flatten().filter(|v| *v <= 2).unwrap_or_default(),
         }
     }
 }
@@ -48,9 +51,9 @@ impl App {
     }
     pub fn settings(&self, c: &mut Canvas, w: i32, h: i32) {
         let x = (w - 546) / 2;
-        let y = (h - 414) / 2;
-        c.rect([x - 1, y - 1, 548, 416], 0x646464, 21);
-        c.rect([x, y, 546, 414], 0x1d1d1d, 20);
+        let y = (h - 466) / 2;
+        c.rect([x - 1, y - 1, 548, 468], 0x393939, 21);
+        c.rect([x, y, 546, 466], 0x1d1d1d, 20);
         c.txt(
             [x + 26, y + 14, 360, 42],
             tr("Wygląd", "Appearance"),
@@ -98,9 +101,9 @@ impl App {
             c.rect(
                 b,
                 if active {
-                    WHITE
-                } else if inside(b, c.mouse) {
                     0x777777
+                } else if inside(b, c.mouse) {
+                    0x555555
                 } else {
                     SEL
                 },
@@ -165,16 +168,47 @@ impl App {
             c.rect([x + 25 + len, top + 32, 16, 16], WHITE, 8);
             c.hits.push(([x + 33, top + 25, 480, 30], Slider(n)));
         }
-        c.rect([x + 25, y + 347, 496, 1], LINE, 0);
+        c.txt(
+            [x + 26, y + 346, 109, 34],
+            tr("Ikony plików", "File icons"),
+            0,
+            WHITE,
+            0,
+        );
+        for (i, title) in [
+            tr("Wbudowane", "Built-in"),
+            "Windows",
+            tr("Monochrom.", "Monochrome"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let b = [x + 138 + i as i32 * 129, y + 346, 124, 34];
+            let on = self.style.icons == i as u8;
+            c.rect(
+                b,
+                if on {
+                    SEL
+                } else if inside(b, c.mouse) {
+                    MID
+                } else {
+                    0x262626
+                },
+                9,
+            );
+            c.txt(b, title, 1, if on { WHITE } else { DIM }, 1);
+            c.hits.push((b, IconMode(i as u8)));
+        }
+        c.rect([x + 25, y + 399, 496, 1], LINE, 0);
         c.button(
-            [x + 19, y + 359, 219, 38],
+            [x + 19, y + 411, 219, 38],
             "\u{e777}",
             tr("Przywróć domyślne", "Restore defaults"),
             ResetStyle,
             false,
         );
         c.button(
-            [x + 401, y + 359, 121, 38],
+            [x + 401, y + 411, 121, 38],
             "\u{e73e}",
             tr("Gotowe", "Done"),
             Confirm,

@@ -3,12 +3,14 @@ pub const WHITE: u32 = 0xf5f5f5;
 pub const DIM: u32 = 0xbababa;
 pub const LINE: u32 = 0x383838;
 pub const MID: u32 = 0x303030;
-pub const SEL: u32 = 0x484848;
+pub const SEL: u32 = 0x424242;
+pub const DROP_FILL: u32 = 0x615449;
 pub type Box4 = [i32; 4];
 pub fn inside([x, y, w, h]: Box4, (a, b): (i32, i32)) -> bool {
     a >= x && a < x + w && b >= y && b < y + h
 }
 pub struct Canvas {
+    atlas: Option<builtin::Atlas>,
     dc: HDC,
     previous: usize,
     changed: Vec<(i32, i32)>,
@@ -70,6 +72,7 @@ impl Canvas {
             )
         });
         Some(Self {
+            atlas: None,
             dc,
             bitmap,
             previous: 0,
@@ -135,15 +138,70 @@ impl Canvas {
     }
     pub fn glass(&self, [x, y, w, h]: Box4, r: i32) {
         let round = if self.style.mode == 0 { r } else { 8 };
-        self.rect([x, y, w, h], 0x080808, round);
-        self.rect([x + 1, y + 1, w - 2, h - 2], 0x101010, round - 1);
+        self.rect([x, y, w, h], 0x101010, round);
+    }
+    pub fn embedded(&mut self, kind: usize, x: i32, y: i32, size: i32) -> bool {
+        unsafe {
+            let side = self.px(size);
+            if self.atlas.is_none() {
+                self.atlas = builtin::Atlas::new(self.dc, side)
+            }
+            self.atlas
+                .as_ref()
+                .is_some_and(|a| a.draw(self.dc, kind, self.px(x), self.px(y), side))
+        }
+    }
+    pub fn icon(&self, icon: HICON, x: i32, y: i32, size: i32) -> bool {
+        unsafe {
+            DrawIconEx(
+                self.dc,
+                self.px(x),
+                self.px(y),
+                icon,
+                self.px(size),
+                self.px(size),
+                0,
+                null_mut(),
+                DI_NORMAL,
+            ) != 0
+        }
+    }
+    pub unsafe fn layer(&self, hwnd: HWND, x: i32, y: i32) -> bool {
+        GdiFlush();
+        for p in std::slice::from_raw_parts_mut(self.bits, self.w as usize * self.h as usize) {
+            *p = if *p & 0xffffff == 0 {
+                0
+            } else {
+                *p | 0xff000000
+            };
+        }
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 248,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        UpdateLayeredWindow(
+            hwnd,
+            null_mut(),
+            &POINT { x, y },
+            &SIZE {
+                cx: self.w,
+                cy: self.h,
+            },
+            self.dc,
+            &POINT { x: 0, y: 0 },
+            0,
+            &blend,
+            ULW_ALPHA,
+        ) != 0
     }
     pub fn button(&mut self, b: Box4, icon: &str, name: &str, a: Act, on: bool) {
         let [x, y, w, h] = b;
         if inside(b, self.mouse) || on {
             self.rect(b, if on { SEL } else { MID }, 10);
             if on && x == 15 {
-                self.rect([x + 1, y + h / 2 - 8, 3, 16], WHITE, 2)
+                self.rect([x + 3, y + h / 2 - 6, 3, 12], DIM, 2)
             }
         }
         self.hits.push((b, a));
@@ -277,7 +335,6 @@ impl Canvas {
                 (((bg >> 24) + value).min(255) << 24) | (val * 0x10101)
             };
             let panel = tint(5 + shine / 13 + glint / 8);
-            let edge = tint(9 + shine / 4 + glint / 3);
 
             let ptr = self.bits.add(row as usize * self.w as usize + x as usize);
             let pixels = std::slice::from_raw_parts_mut(ptr, w as usize);
@@ -295,7 +352,6 @@ impl Canvas {
                 *p = match *p & 0xffffff {
                     0 => bg,
                     0x101010 => panel,
-                    0x080808 => edge,
 
                     _ => *p | 0xff000000,
                 };
@@ -303,7 +359,6 @@ impl Canvas {
         }
     }
 
-    #[cfg(test)]
     pub unsafe fn pixels(&self) -> &[u8] {
         std::slice::from_raw_parts(self.bits.cast(), (self.w * self.h * 4) as usize)
     }

@@ -21,7 +21,10 @@ use windows_sys::Win32::{
 };
 mod glass;
 use glass::*;
+mod builtin;
 mod drag;
+mod icons;
+mod preview;
 mod tabs;
 use tabs::*;
 static EN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -50,6 +53,7 @@ fn rename(p: &Path, to: &Path) -> std::io::Result<()> {
 #[derive(Clone, Copy, PartialEq)]
 enum Act {
     Language(bool),
+    IconMode(u8),
     Tab(usize),
     CloseTab(usize),
     NewTab,
@@ -96,6 +100,7 @@ enum Act {
 }
 use Act::*;
 enum Event {
+    IconReady(String, Option<icons::Icon>),
     Changed(usize),
     List(usize, std::io::Result<Vec<Item>>),
     Size(usize, usize, Option<u64>),
@@ -114,6 +119,7 @@ impl Wake {
     }
 }
 struct App {
+    icons: Option<icons::Cache>,
     tabs: Vec<TabState>,
     active: usize,
     first: usize,
@@ -203,6 +209,7 @@ impl App {
             .unwrap_or_default();
         let tx = Wake(tx, hwnd as usize);
         let mut a = Self {
+            icons: (style.icons == 1).then(|| icons::Cache::new(tx.clone())),
             tabs: vec![TabState::default()],
             active: 0,
             first: 0,
@@ -262,12 +269,13 @@ impl App {
     }
     fn save(&mut self) {
         let mut s = format!(
-            "{}{}|{}|{}|{}|{}\n",
+            "{}{}|{}|{}|{}|{}|{}\n",
             if self.hidden { "h" } else { "" },
             if self.sizes { "s" } else { "" },
             self.style.mode,
             self.style.shade,
             self.style.shine,
+            self.style.icons,
             tr("pl", "en")
         );
         for p in &self.pins {
@@ -394,6 +402,11 @@ impl App {
         while let Ok(e) = self.rx.try_recv() {
             dirty = true;
             match e {
+                Event::IconReady(ext, icon) => {
+                    if let Some(cache) = &mut self.icons {
+                        cache.accept(ext, icon)
+                    }
+                }
                 Event::Changed(g) if !cancelled(g) => unsafe {
                     SetTimer(self.hwnd, 2, 350, None);
                 },
@@ -505,6 +518,13 @@ impl App {
         self.menu = None;
         let one = self.sel.first().map(|&n| &self.items[n]);
         match a {
+            IconMode(n) => {
+                if n != self.style.icons {
+                    self.style.icons = n;
+                    self.icons = (n == 1).then(|| icons::Cache::new(self.tx.clone()));
+                    self.save()
+                }
+            }
             Language(en) => {
                 EN.store(en, Ordering::Relaxed);
                 self.note.clear();
@@ -531,6 +551,7 @@ impl App {
             }
             ResetStyle => {
                 self.style = Style::default();
+                self.icons = None;
                 self.apply_style();
                 self.save()
             }
@@ -743,7 +764,14 @@ impl App {
         c.style = self.style;
         c.glass([8, 52, 198, h - 61], 16);
         self.tab_strip(c, w);
-        c.txt([14, 0, 36, 48], "\u{e8b7}", 3, WHITE, 1);
+        unsafe {
+            c.icon(
+                LoadIconW(GetModuleHandleW(null()), 101usize as _),
+                18,
+                10,
+                28,
+            );
+        }
         c.txt([56, 0, 140, 48], "Szkło", 2, WHITE, 0);
         for (n, (s, a)) in [
             ("\u{e921}", Min),
@@ -803,7 +831,7 @@ impl App {
                 if dl { "\u{e896}" } else { "\u{e8b7}" },
                 &name,
                 Pin(n),
-                *p == self.path,
+                *p == self.path || self.drop_on == Some(Pin(n)),
             );
         }
         c.rect([18, h - 161, 172, 1], LINE, 0);
@@ -837,7 +865,13 @@ impl App {
         .into_iter()
         .enumerate()
         {
-            c.button([225 + 37 * n as i32, 61, 36, 36], icon, "", a, false)
+            c.button(
+                [225 + 37 * n as i32, 61, 36, 36],
+                icon,
+                "",
+                a,
+                self.drop_on == Some(a),
+            )
         }
         let path = if self.pc() {
             tr("Ten komputer", "This PC").into()
@@ -847,7 +881,11 @@ impl App {
         let sw = (w / 5).clamp(150, 260);
         let sx = w - 20 - sw;
         let addr = [383, 60, sx - 393, 38];
-        c.glass(addr, 12);
+        if self.drop_on == Some(Address) {
+            c.rect(addr, DROP_FILL, 12)
+        } else {
+            c.glass(addr, 12)
+        }
         c.txt([397, 60, addr[2] - 27, 38], &path, 0, WHITE, 0);
         c.hits.push((addr, Address));
         let sb = [sx, 60, sw, 38];
@@ -876,7 +914,7 @@ impl App {
             c.button([w - 54, 63, 30, 32], "\u{e711}", "", ClearSearch, false)
         }
         if self.searching {
-            c.rect([sx + 12, 96, sw - 24, 2], WHITE, 1)
+            c.rect([sx + 12, 96, sw - 24, 1], DIM, 1)
         }
         c.txt(
             [234, 108, w - 485, 46],
@@ -960,13 +998,31 @@ impl App {
                 continue;
             }
 
-            if self.sel.contains(&n) {
-                c.rect(b, SEL, 6)
+            if self.drop_on == Some(Row(n)) {
+                c.rect(b, DROP_FILL, 9)
+            } else if self.sel.contains(&n) {
+                c.rect(b, SEL, 8)
             } else if inside(b, c.mouse) {
                 c.rect(b, MID, 6)
             }
             let color = if i.hidden { 0x929292 } else { WHITE };
-            c.txt([227, y, 34, 35], glyph(i), 3, color, 1);
+            let drawn = match self.style.icons {
+                1 => self
+                    .icons
+                    .as_mut()
+                    .and_then(|cache| cache.get(i))
+                    .is_some_and(|icon| c.icon(icon, 233, y + 6, 23)),
+                2 => false,
+                _ => c.embedded(
+                    builtin::kind(&i.ext, i.dir, i.dir && i.path.parent().is_none()),
+                    233,
+                    y + 6,
+                    23,
+                ),
+            };
+            if !drawn {
+                c.txt([227, y, 34, 35], glyph(i), 3, color, 1);
+            }
             c.txt([267, y, w - 644, 35], &i.name, 0, color, 0);
             let kind = if self.pc() {
                 tr("Dysk", "Drive").into()
@@ -1032,11 +1088,6 @@ impl App {
             )
         };
         c.txt([232, h - 34, w - 245, 34], &status, 1, DIM, 0);
-        if let Some(target) = self.drop_on {
-            if let Some(&(b, _)) = c.hits.iter().find(|(_, a)| *a == target) {
-                c.rect([b[0] + 6, b[1] + b[3] - 3, b[2] - 12, 2], WHITE, 1)
-            }
-        }
         if let Some((mx, my)) = self.menu {
             c.hits.clear();
             let selected = !self.sel.is_empty();
@@ -1665,15 +1716,14 @@ unsafe extern "system" fn procwin(hwnd: HWND, m: u32, w: usize, l: isize) -> isi
                     HTCLIENT
                 } as isize);
             }
-            WM_PRINTCLIENT => {
-                if let Some(c) = &a.canvas {
-                    c.show(w as HDC, false)
-                }
-                return Some(0);
-            }
-            WM_PAINT => {
+            WM_PRINTCLIENT | WM_PAINT => {
+                let printing = m == WM_PRINTCLIENT;
                 let mut ps = zeroed();
-                let dc = BeginPaint(hwnd, &mut ps);
+                let dc = if printing {
+                    w as HDC
+                } else {
+                    BeginPaint(hwnd, &mut ps)
+                };
                 if width >= 600 && height >= 380 {
                     if !a
                         .canvas
@@ -1692,11 +1742,25 @@ unsafe extern "system" fn procwin(hwnd: HWND, m: u32, w: usize, l: isize) -> isi
                             std::mem::swap(&mut a.hits, &mut c.hits);
                             a.dirty = 0;
                         }
-                        c.show(dc, list);
+                        c.show(dc, list && !printing);
+                        // DWM retains the presented image. Keep our scroll buffer only during activity.
+                        SetTimer(hwnd, 3, 550, None);
                         a.canvas = Some(c);
                     }
                 }
-                EndPaint(hwnd, &ps);
+                if !printing {
+                    EndPaint(hwnd, &ps);
+                }
+                return Some(0);
+            }
+            WM_TIMER if w == 3 => {
+                KillTimer(hwnd, 3);
+                a.canvas = None;
+                return Some(0);
+            }
+            WM_SIZE if w == SIZE_MINIMIZED as usize => {
+                KillTimer(hwnd, 3);
+                a.canvas = None;
                 return Some(0);
             }
             WM_TIMER if w == 2 => {
@@ -1853,6 +1917,10 @@ unsafe extern "system" fn procwin(hwnd: HWND, m: u32, w: usize, l: isize) -> isi
     result.unwrap_or_else(|| DefWindowProcW(hwnd, m, w, l))
 }
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--icon-worker")) {
+        icons::worker();
+        return;
+    }
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         windows_sys::Win32::System::Ole::OleInitialize(null());
@@ -1862,6 +1930,7 @@ fn main() {
             style: CS_DBLCLKS,
             lpfnWndProc: Some(procwin),
             hInstance: instance,
+            hIcon: LoadIconW(instance, 101usize as _),
             hCursor: LoadCursorW(null_mut(), IDC_ARROW),
             lpszClassName: name.as_ptr(),
             ..zeroed()
@@ -1893,6 +1962,7 @@ fn main() {
             cyBottomHeight: -1,
         };
         DwmExtendFrameIntoClientArea(hwnd, &margins);
+        DwmSetWindowAttribute(hwnd, 34, &0xfffffffeu32 as *const _ as _, 4);
         DwmSetWindowAttribute(hwnd, 33, &2i32 as *const _ as _, 4);
         SetWindowPos(
             hwnd,

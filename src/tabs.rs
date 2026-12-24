@@ -108,10 +108,9 @@ impl App {
             let b = [x, 7, width - 4, 35];
             let active = self.active == n;
             if self.drop_on == Some(Tab(n)) {
-                c.rect(b, SEL, 11)
+                c.rect(b, DROP_FILL, 11)
             } else if active {
-                c.glass(b, 11);
-                c.rect([x + 17, 40, width - 38, 2], WHITE, 1)
+                c.rect(b, 0x353535, 11)
             } else if inside(b, c.mouse) {
                 c.rect(b, MID, 11)
             }

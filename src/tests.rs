@@ -80,7 +80,26 @@ fn files_and_render() {
             a.style
         );
         assert_eq!(Style::parse("hs"), Style::default());
+        a.act(IconMode(1));
+        assert!(a.icons.is_some());
+        assert_eq!(
+            Style::parse(
+                fs::read_to_string(&a.config)
+                    .unwrap()
+                    .lines()
+                    .next()
+                    .unwrap()
+            )
+            .icons,
+            1
+        );
+        a.act(IconMode(2));
+        assert!(a.icons.is_none());
+        assert_eq!(a.style.icons, 2);
         a.act(ResetStyle);
+        assert!(a.icons.is_none());
+        assert_eq!(a.style.icons, 0);
+        assert_eq!(Style::parse("hs|1|32|52|en").icons, 0);
         a.act(Confirm);
         a.query = "PRÓBA 1".into();
         a.filter();
@@ -108,14 +127,15 @@ fn files_and_render() {
             check.update(true, false);
             assert!(c.pixels() == check.pixels(), "scroll {n}");
         }
-        a.act(Settings);
+        assert!(a.icons.is_none());
+        a.drop_on = Some(Row(0));
         c.begin(false, (400, 310));
         a.render(&mut c, 1140, 740);
         c.update(true, false);
         if let Some(p) = std::env::var_os("SZKLO_TEST_FRAME") {
             fs::write(p, c.pixels()).unwrap()
         }
-        a.act(Confirm);
+        a.drop_on = None;
         for (width, height, dpi) in [
             (810, 510, 1.0),
             (1140, 740, 1.25),
@@ -223,8 +243,35 @@ fn shell_drag() {
         fs::create_dir_all(&target).unwrap();
         let p = dir.join("test.txt");
         fs::write(&p, "drag").unwrap();
+        preview::check(&p);
         drag::probe(&target, &p).unwrap();
         windows_sys::Win32::System::Ole::OleUninitialize();
         fs::remove_dir_all(dir).unwrap()
+    }
+}
+
+#[test]
+fn embedded_icons() {
+    unsafe {
+        let mut c = Canvas::new(null_mut(), 19 * 48, 56, 1., (-1, -1)).unwrap();
+        c.begin(false, (-1, -1));
+        for id in 0..19 {
+            assert!(c.embedded(id, 4 + 48 * id as i32, 8, 40));
+        }
+        c.update(false, false);
+        if let Some(p) = std::env::var_os("SZKLO_ATLAS") {
+            fs::write(p, c.pixels()).unwrap()
+        }
+        let mut unique = BTreeSet::new();
+        for id in 0..19 {
+            let mut buf = vec![];
+            for row in c.pixels().as_chunks::<{ 19 * 48 * 4 }>().0 {
+                buf.extend_from_slice(&row[id * 192..(id + 1) * 192]);
+            }
+            assert!(unique.insert(buf));
+        }
+        assert_eq!(builtin::kind("pdf", false, false), 8);
+        assert_eq!(builtin::kind("xlsx", false, false), 10);
+        assert_eq!(builtin::kind("xyz", false, false), 18);
     }
 }
