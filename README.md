@@ -1,10 +1,18 @@
-# Szkło
+<p align="center"><img src="Szklo.png" alt="Szkło folder icon" width="104"></p>
+<h1 align="center">Szkło</h1>
+<p align="center">A native Windows 11 file manager built in Rust. Browse in tabs, drag files between folders and tune the glass effect to suit your desktop.</p>
+<p align="center"><a href="https://github.com/foidslayer1337/Szklo/raw/refs/heads/main/Szklo.exe"><strong>Download Szkło for Windows x64</strong></a> · <a href="#keyboard-shortcuts">Keyboard shortcuts</a> · <a href="#build-and-test">Build from source</a></p>
 
-A lightweight, bilingual file manager for Windows 11 x64, built in Rust with Win32, GDI and the Windows desktop compositor.
+## What's new in 0.4.2
+
+- The executable, window and title bar share a new folder icon with ten embedded sizes.
+- Built-in file icons work offline. You can also choose monochrome symbols or Windows file associations.
+- The window releases its drawing buffer while idle. Optional Windows icon lookups run in a temporary process so the main window can stay small.
+
 
 ## Getting started
 
-Run **Szklo.exe** from this repository or build it from source. Pass a folder as the first argument to open it directly, for example `Szklo.exe "D:\Pictures"`. Szkło runs as a standalone application and leaves your default Windows shell and Windhawk settings unchanged.
+Download and run **Szklo.exe** or build it from source. This portable build is unsigned and requires no installer. Pass a folder as the first argument to open it directly, for example `Szklo.exe "D:\Pictures"`. Szkło runs as a standalone application and leaves your default Windows shell and Windhawk settings unchanged.
 
 Open **Wygląd** (Appearance) at the bottom of the sidebar or press **Ctrl+,**. Choose **English** or **Polski**. The language changes immediately. Windows dialogs, file names, and system error messages may follow the system language.
 
@@ -13,7 +21,7 @@ Open **Wygląd** (Appearance) at the bottom of the sidebar or press **Ctrl+,**. 
 - Click **+** to open This PC. Middle-click a folder, a drive or a pinned location to open it in a new tab. The context menu also offers **Open in new tab** for folders.
 - Each tab keeps its own history, filter, sort order, selection and scroll position. Inactive tabs release their directory listings. Returning to a tab loads its current contents.
 - Drag one or more files onto a folder, a pinned location, the Up arrow, a tab showing a folder, or empty space in the current folder. Drop directly on the tab to transfer to its folder. This PC itself is not a storage destination.
-- Drag files to or from the Windows desktop and other compatible applications. Windows Shell handles the transfer, conflicts and progress. Hold **Ctrl** to request a copy or **Shift** to request a move. Check the cursor before releasing the mouse. Press **Esc** to cancel a drag.
+- Drag files to or from the Windows desktop and other compatible applications. A floating preview shows the file name, icon, item count for multiple selections and the current operation. The destination is highlighted. Windows Shell handles the transfer, conflicts and progress. Hold **Ctrl** to request a copy or **Shift** to request a move. Check the cursor before releasing the mouse. Press **Esc** to cancel a drag.
 
 ## Browsing
 
@@ -23,7 +31,7 @@ Use the sidebar to toggle hidden files and folder sizes. Size calculation runs i
 
 ## Appearance
 
-Liquid Glass combines Windows Acrylic with translucent panels and rounded borders. Acrylic uses simpler edges. Mica picks up the desktop wallpaper. Solid disables transparency. The sliders adjust dimming and shine. Windows controls the blur radius and may disable transparency in some configurations.
+Liquid Glass combines Windows Acrylic with translucent panels and rounded corners. Acrylic uses smaller corner radii. Mica picks up the desktop wallpaper. Solid disables transparency. The sliders adjust dimming and shine. Windows controls the blur radius and may disable transparency in some configurations.
 
 Settings and pins are stored in `%LOCALAPPDATA%\Szklo\ustawienia.txt`. Existing settings from version 0.2 are supported.
 
@@ -49,7 +57,15 @@ Settings and pins are stored in `%LOCALAPPDATA%\Szklo\ustawienia.txt`. Existing 
 
 ## Implementation notes
 
-The application draws visible rows into a reusable bitmap. Scrolling reuses existing rows and repaints exposed or highlighted rows. Directory scans run off the UI thread. File system notifications trigger a refresh of the active folder where supported.
+**Appearance → File icons** switches the file list and drag preview between three styles. The choice is saved immediately.
+
+- **Built-in** (default) uses 19 original icons compiled into the executable at three resolutions. The application selects an icon by extension, with a generic document for unknown files. No separate icon files or Windows association lookups are needed.
+- **Windows** restores the 0.3.1 icon style. A short-lived copy of Szklo queries the Windows Shell for visible extensions and exits after 450 ms without new requests. This temporarily uses additional memory. Only the extension or a folder marker is sent to the helper. The main window caches up to 160 icons and drops the cache when you switch styles. Choose Built-in to skip the helper and all Shell icon requests.
+- **Monochrome** uses compact monochrome glyphs.
+
+The drag preview reuses its bitmap while moving.
+
+The application draws visible rows into a reusable bitmap. Scrolling reuses existing rows and repaints exposed or highlighted rows. The window releases its bitmap when minimized or after approximately 550 ms without painting. The next repaint rebuilds it. Directory scans run off the UI thread. File system notifications trigger a refresh of the active folder where supported.
 
 Clipboard paste uses a separate file operation path. It stops at reparse points and does not replace existing files. A failed operation can leave earlier copies at the destination. Use native drag and drop for cross-volume folder moves. Recycle Bin availability depends on the drive and Windows settings.
 
