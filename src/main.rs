@@ -305,6 +305,12 @@ unsafe fn frame_hit(a: &App, (x, y): (i32, i32), width: i32, height: i32) -> u32
 unsafe extern "system" fn procwin(hwnd: HWND, m: u32, w: usize, l: isize) -> isize {
     match m {
         WM_NCCALCSIZE => return 0,
+        // -1 keeps Windows from drawing a light frame over the window when the focus changes.
+        // Always 1, because the glass turns into a grey slab in windows that count as inactive.
+        WM_NCACTIVATE => {
+            DefWindowProcW(hwnd, m, 1, -1);
+            return 1;
+        }
         WM_GETMINMAXINFO => {
             let mm = &mut *(l as *mut MINMAXINFO);
             let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);

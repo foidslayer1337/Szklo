@@ -143,6 +143,14 @@ fn local_time() {
     }
 }
 #[test]
+fn folder_argument() {
+    assert_eq!(argument("C:\"".as_ref()), Path::new("C:\\"));
+    assert_eq!(
+        argument("D:\\Moje pliki".as_ref()),
+        Path::new("D:\\Moje pliki")
+    );
+}
+#[test]
 fn natural_order() {
     let mut v = ["plik 10", "Łąka", "plik 9", "lama", "zebra"];
     v.sort_by_key(|n| sort_key(n));

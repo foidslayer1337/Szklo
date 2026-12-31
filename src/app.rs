@@ -248,6 +248,14 @@ pub struct App {
     pub bar: Box4,
     pub bar_w: Glide,
 }
+/// The Shell passes a drive as `"C:\\"`, where the backslash swallows the closing quote.
+pub fn argument(p: &std::ffi::OsStr) -> PathBuf {
+    let text = p.to_string_lossy();
+    match text.strip_suffix('"') {
+        Some(drive) => format!("{drive}\\").into(),
+        None => p.into(),
+    }
+}
 impl App {
     pub unsafe fn new(hwnd: HWND, blur: bool) -> Self {
         let (tx, rx) = channel();
@@ -286,7 +294,7 @@ impl App {
         let extra = args.first().is_some_and(|a| a == "--new");
         let path = args
             .get(extra as usize)
-            .map(PathBuf::from)
+            .map(|p| argument(p))
             .and_then(|p| std::path::absolute(p).ok())
             .filter(|p| p.is_dir())
             .unwrap_or_default();
