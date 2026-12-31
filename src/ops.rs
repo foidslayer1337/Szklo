@@ -147,9 +147,10 @@ fn exists(p: &Path) -> bool {
     fs::symlink_metadata(p).is_ok()
 }
 fn transfer(hwnd: usize, paths: &[PathBuf], dir: &Path, cut: bool) -> Result<Made, Fail> {
+    let within = |p: &PathBuf| p.parent().is_some_and(|p| same_folder(p, dir));
     let paths: Vec<PathBuf> = paths
         .iter()
-        .filter(|p| p.file_name().is_some() && !(cut && p.parent() == Some(dir)))
+        .filter(|p| p.file_name().is_some() && !(cut && within(p)))
         .cloned()
         .collect();
     if paths.is_empty() {
@@ -169,7 +170,7 @@ fn transfer(hwnd: usize, paths: &[PathBuf], dir: &Path, cut: bool) -> Result<Mad
     }
     let func = if cut { FO_MOVE } else { FO_COPY };
     // Copies placed next to their originals get a new name.
-    let beside = !cut && paths.iter().all(|p| p.parent() == Some(dir));
+    let beside = !cut && paths.iter().all(within);
     let to: Vec<PathBuf> = paths
         .iter()
         .map(|p| match beside {
@@ -454,13 +455,64 @@ pub fn bin_error(e: &trash::Error) -> String {
         .into(),
     }
 }
+/// Everything in the Recycle Bin under its real name. The Shell lists the names it displays,
+/// which lack the extension unless the user turned that on.
+pub fn bin() -> Result<Vec<trash::TrashItem>, trash::Error> {
+    let mut list = trash::os_limited::list()?;
+    for t in &mut list {
+        if let Some(name) = real_name(Path::new(&t.id), &t.name.to_string_lossy()) {
+            t.name = name.into()
+        }
+    }
+    Ok(list)
+}
+/// `$Rxxxxxx.txt` holds the data, `$Ixxxxxx.txt` next to it the old path.
+pub fn real_name(data: &Path, shown: &str) -> Option<String> {
+    let rest = data.file_name()?.to_str()?.strip_prefix("$R")?;
+    let noted = fs::read(data.with_file_name(format!("$I{rest}")))
+        .ok()
+        .and_then(|note| {
+            // Windows 10 added the length of the path to the header.
+            let start = match note.first()? {
+                1 => 24,
+                2 => 28,
+                _ => return None,
+            };
+            let text: Vec<u16> = note
+                .get(start..)?
+                .as_chunks()
+                .0
+                .iter()
+                .map(|c| u16::from_le_bytes(*c))
+                .take_while(|c| *c != 0)
+                .collect();
+            let text = String::from_utf16(&text).ok()?;
+            let name = text.rsplit('\\').next()?;
+            (!name.is_empty()).then(|| name.to_owned())
+        });
+    noted.or_else(|| {
+        let ext = format!(".{}", Path::new(rest).extension()?.to_str()?);
+        let whole = shown.to_lowercase().ends_with(&ext.to_lowercase());
+        (!whole).then(|| format!("{shown}{ext}"))
+    })
+}
+/// Whether two spellings lead to the same folder: short names, links, upper and lower case.
+fn same_folder(a: &Path, b: &Path) -> bool {
+    let plain = |p: &Path| p.to_string_lossy().to_lowercase();
+    plain(a) == plain(b) || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
 /// Bring back the newest recycled copy of every path.
 fn restore(paths: &[PathBuf]) -> Result<(), Fail> {
-    let mut list = trash::os_limited::list().map_err(|e| bin_error(&e))?;
+    let mut list = bin().map_err(|e| bin_error(&e))?;
     list.sort_by_key(|t| std::cmp::Reverse(t.time_deleted));
     let mut back = vec![];
     for p in paths {
-        if let Some(n) = list.iter().position(|t| t.original_path() == *p) {
+        let (Some(dir), name) = (p.parent(), label(p).to_lowercase()) else {
+            continue;
+        };
+        if let Some(n) = list.iter().position(|t| {
+            t.name.to_string_lossy().to_lowercase() == name && same_folder(&t.original_parent, dir)
+        }) {
             back.push(list.remove(n))
         }
     }

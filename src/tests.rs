@@ -338,6 +338,18 @@ fn operations_and_history() {
     let done = run(ops::Op::Recycle(vec![two.clone()]));
     assert!(!two.exists() && done.can_undo());
     if !wine() {
+        let listed = scan(
+            Path::new(BIN),
+            true,
+            Order {
+                by: 0,
+                rev: false,
+                days: false,
+            },
+            GENERATION.load(Ordering::Relaxed),
+        );
+        let names: Vec<_> = listed.unwrap().into_iter().map(|i| i.name).collect();
+        assert!(names.contains(&"dwa.txt".to_owned()), "{names:?}");
         ops::undo(0, &done).unwrap();
         assert_eq!(fs::read(&two).unwrap(), b"22");
     }
@@ -353,6 +365,33 @@ fn operations_and_history() {
     }
     run(ops::Op::Erase(vec![one.clone()]));
     assert!(!one.exists());
+}
+#[test]
+fn recycled_names() {
+    let t = Temp::new("bin");
+    let note = |file: &str, version: u8, path: &str| {
+        let mut data = vec![0u8; 24];
+        data[0] = version;
+        if version == 2 {
+            data.extend((path.encode_utf16().count() as u32 + 1).to_le_bytes())
+        }
+        data.extend(path.encode_utf16().chain([0, 0]).flat_map(u16::to_le_bytes));
+        t.file(file, &data);
+    };
+    let name = |file: &str, shown: &str| ops::real_name(&t.0.join(file), shown);
+    note("$IAAAAAA.txt", 2, "C:\\Dokumenty\\żółw.txt.txt");
+    assert_eq!(name("$RAAAAAA.txt", "żółw.txt").unwrap(), "żółw.txt.txt");
+    note("$IBBBBBB.pdf", 1, "D:\\raport.PDF");
+    assert_eq!(name("$RBBBBBB.pdf", "raport").unwrap(), "raport.PDF");
+    // Windows translates the names of some folders.
+    note("$ICCCCCC", 2, "D:\\Documents");
+    assert_eq!(name("$RCCCCCC", "Dokumenty").unwrap(), "Documents");
+    // Without a usable note the extension of the data file helps.
+    t.file("$IGGGGGG.lnk", b"?");
+    assert_eq!(name("$RGGGGGG.lnk", "Gra").unwrap(), "Gra.lnk");
+    assert_eq!(name("$RDDDDDD.png", "kot").unwrap(), "kot.png");
+    assert_eq!(name("$REEEEEE.png", "kot.PNG"), None);
+    assert_eq!(name("$RFFFFFF", "Folder"), None);
 }
 #[test]
 fn archives() {

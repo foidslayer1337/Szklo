@@ -131,6 +131,10 @@ struct Helper {
 }
 impl Helper {
     fn start() -> io::Result<Self> {
+        if cfg!(test) {
+            // The test program is not a helper. tests/icons.rs checks the real one.
+            return Err(io::ErrorKind::Unsupported.into());
+        }
         let mut child = Command::new(std::env::current_exe()?)
             .arg("--icon-worker")
             .creation_flags(0x08000000)

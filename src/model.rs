@@ -239,7 +239,7 @@ pub fn drives() -> Vec<Item> {
         .collect()
 }
 fn deleted(g: usize) -> std::io::Result<Vec<Item>> {
-    let list = trash::os_limited::list().map_err(|e| std::io::Error::other(ops::bin_error(&e)))?;
+    let list = ops::bin().map_err(|e| std::io::Error::other(ops::bin_error(&e)))?;
     let mut v = vec![];
     for t in list {
         if cancelled(g) {
