@@ -1,3 +1,4 @@
+//! Drag and drop through OLE.
 use super::*;
 use windows::Win32::{
     Foundation::POINT as ShellPoint,
@@ -13,14 +14,14 @@ use windows::{
         Foundation::{HWND as Window, POINTL},
         System::{Com::IDataObject, Ole::*, SystemServices::MODIFIERKEYS_FLAGS as Keys},
         UI::Shell::{
-            BHID_DataObject, Common::ITEMIDLIST, ILCreateFromPathW, IShellFolder,
+            BHID_DataObject, Common::ITEMIDLIST, ILCreateFromPathW, IShellFolder, IShellItemArray,
             SHCreateShellItemArrayFromIDLists, SHGetDesktopFolder,
         },
     },
 };
-struct Id(*const ITEMIDLIST);
+pub(super) struct Id(pub *const ITEMIDLIST);
 impl Id {
-    unsafe fn new(path: &Path) -> Result<Self> {
+    pub unsafe fn new(path: &Path) -> Result<Self> {
         let id = ILCreateFromPathW(PCWSTR(wide(path).as_ptr()));
         if id.is_null() {
             Err(windows::core::Error::empty())
@@ -34,13 +35,16 @@ impl Drop for Id {
         unsafe { CoTaskMemFree(self.0.cast()) }
     }
 }
-pub(super) unsafe fn object(paths: &[PathBuf]) -> Result<IDataObject> {
+pub(super) unsafe fn array(paths: &[PathBuf]) -> Result<IShellItemArray> {
     let ids = paths
         .iter()
         .map(|p| Id::new(p))
         .collect::<Result<Vec<_>>>()?;
     let raw = ids.iter().map(|i| i.0).collect::<Vec<_>>();
-    SHCreateShellItemArrayFromIDLists(&raw)?.BindToHandler(None, &BHID_DataObject)
+    SHCreateShellItemArrayFromIDLists(&raw)
+}
+pub(super) unsafe fn object(paths: &[PathBuf]) -> Result<IDataObject> {
+    array(paths)?.BindToHandler(None, &BHID_DataObject)
 }
 unsafe fn folder(hwnd: HWND, p: &Path) -> Result<IDropTarget> {
     let id = Id::new(p)?;
@@ -77,14 +81,16 @@ impl App {
                 Some((Tab(n), self.tab_path(n).to_owned()))
             }
             Pin(n) => Some((a, self.pins.get(n)?.clone())),
+            Drive(n) => Some((a, self.drives.get(n)?.path.clone())),
+            Crumb(n) => Some((a, self.crumbs().get(n)?.clone())),
             Up => Some((Up, self.path.parent()?.to_owned())),
             Row(n) if self.items.get(n)?.dir => Some((a, self.items[n].path.clone())),
-            Row(_) | Empty | Address if point.0 >= 218 && point.1 >= 52 => {
+            Row(_) | Empty | Address | Idle | Sort(_) if point.0 >= LEFT && point.1 >= 48 => {
                 Some((Address, self.path.clone()))
             }
             _ => None,
         }
-        .filter(|(_, path)| !path.as_os_str().is_empty())
+        .filter(|(_, path)| !path.as_os_str().is_empty() && !path.starts_with(BIN))
     }
 }
 #[derive(Default)]
@@ -123,8 +129,11 @@ impl Router_Impl {
             let hit = dest.as_ref().map(|v| v.0);
             if hit != a.drop_on {
                 a.drop_on = hit;
-                a.dirty = 2;
+                a.dirty = true;
                 InvalidateRect(a.hwnd, null(), 0);
+            }
+            if let Some(p) = pt {
+                a.creep(p.y)
             }
             dest.map(|d| d.1)
         })
@@ -153,6 +162,24 @@ impl Router_Impl {
                 t.DragEnter(data, k, *p, e)?;
             }
             if finish {
+                // Files dragged within Szkło go through its own history, so Undo knows them.
+                let ours = APP.with(|cell| {
+                    let mut borrow = cell.try_borrow_mut().ok()?;
+                    let a = borrow.as_mut().filter(|a| a.dragging && !a.busy)?;
+                    let cut = match (*e).0 & 3 {
+                        1 => false,
+                        2 => true,
+                        _ => return None,
+                    };
+                    let (paths, dir) = (a.paths(), state.path.clone()?);
+                    a.work(ops::Op::Transfer { paths, dir, cut }, Way::Run);
+                    Some(())
+                });
+                if ours.is_some() {
+                    let _ = t.DragLeave();
+                    *e = DROPEFFECT_NONE;
+                    return Ok(());
+                }
                 *e = allowed;
                 t.Drop(data, k, *p, e)?;
             } else if !changed {

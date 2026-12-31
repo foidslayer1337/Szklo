@@ -1,3 +1,4 @@
+//! The floating picture that follows dragged files.
 use super::*;
 use windows::core::{implement, BOOL as WinBool, HRESULT};
 use windows::Win32::{
@@ -10,14 +11,17 @@ use windows::Win32::{
 
 const W: i32 = 278;
 const H: i32 = 68;
+enum Face {
+    Image(std::rc::Rc<Bitmap>),
+    Art(usize),
+    Symbol(Sym),
+}
 pub struct Preview {
     window: HWND,
     canvas: Canvas,
     name: String,
     count: usize,
-    icon: Option<icons::Icon>,
-    embedded: Option<usize>,
-    symbol: &'static str,
+    face: Face,
     scale: f32,
     last: Option<(i32, i32, u32)>,
 }
@@ -30,7 +34,7 @@ impl Preview {
             (W as f32 * scale).round() as i32,
             (H as f32 * scale).round() as i32,
             scale,
-            (-1, -1),
+            Text::new(scale)?,
         )?;
         let window = CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
@@ -49,81 +53,59 @@ impl Preview {
         if window.is_null() {
             return None;
         }
-        let (mode, kind, symbol, icon) = APP
+        let face = APP
             .with(|cell| {
                 let mut borrow = cell.try_borrow_mut().ok()?;
                 let app = borrow.as_mut()?;
                 let i = app.items.get(*app.sel.first()?)?;
-                if i.path != *first {
-                    return None;
-                }
-                let icon = app
-                    .icons
-                    .as_mut()
-                    .and_then(|cache| cache.get(i))
-                    .and_then(|h| icons::Icon::duplicate(h));
-                Some((
-                    app.style.icons,
-                    builtin::kind(&i.ext, i.dir, false),
-                    glyph(i),
-                    icon,
-                ))
+                let key = thumbs::Key::Ext(if i.dir { "/".into() } else { i.ext.clone() });
+                Some(match app.style.icons {
+                    1 => Face::Image(app.thumbs.get(key)?),
+                    2 => Face::Symbol(peek::symbol(i)),
+                    _ => return None,
+                })
             })
-            .unwrap_or_else(|| {
-                let ext = first
-                    .extension()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_ascii_lowercase();
-                (
-                    0,
-                    builtin::kind(&ext, first.is_dir(), false),
-                    "\u{e7c3}",
-                    None,
-                )
-            });
+            .unwrap_or_else(|| Face::Art(art::kind(&extension(first), first.is_dir(), false)));
 
         Some(Self {
-            embedded: (mode == 0 || (mode == 1 && icon.is_none())).then_some(kind),
-            symbol,
+            face,
             window,
             canvas,
             scale,
-            icon,
             name: label(first),
             count: paths.len(),
             last: None,
         })
     }
-    unsafe fn draw(&mut self, mode: u32) {
+    fn draw(&mut self, mode: u32) {
         let c = &mut self.canvas;
-        c.begin(false, (-1, -1));
-        c.rect([0, 0, W, H], 0x222222, 15);
-        c.rect([9, 9, 50, 50], 0x353535, 11);
-        if !self.embedded.is_some_and(|id| c.embedded(id, 17, 17, 34))
-            && !self
-                .icon
-                .as_ref()
-                .is_some_and(|i| c.icon(i.handle(), 17, 17, 34))
-        {
-            c.txt([9, 9, 50, 50], self.symbol, 3, WHITE, 1)
+        c.clear();
+        let all = [0, 0, W, H];
+        c.fade2(all, 0xf22b303b, 0xf21a1d25, 18);
+        c.rim(all, 18, 0.7);
+        match &self.face {
+            Face::Image(m) => {
+                c.picture(m, [14, 14, 40, 40], 0);
+            }
+            Face::Art(kind) => c.art(*kind, 14, 14, 40, 256),
+            Face::Symbol(s) => c.sym([14, 14, 40, 40], *s, 30, WHITE),
         }
-        let (symbol, action) = match mode {
-            1 => ("\u{e8c8}", tr("Kopiuj", "Copy")),
-            2 => ("\u{e72a}", tr("Przenieś", "Move")),
+        let (sym, action) = match mode {
+            1 => (Sym::Copy, tr("Kopiuj", "Copy")),
+            2 => (Sym::Next, tr("Przenieś", "Move")),
             _ => (
-                "\u{e8de}",
+                Sym::Close,
                 tr("Brak możliwości upuszczenia", "Can't drop here"),
             ),
         };
         let badge = if self.count > 1 { 48 } else { 0 };
-        c.txt([71, 7, W - 83 - badge, 27], &self.name, 2, WHITE, 0);
+        c.txt([68, 9, W - 80 - badge, 26], &self.name, BOLD, WHITE, 0);
         if badge > 0 {
-            c.rect([W - 53, 9, 43, 23], 0x555555, 11);
-            c.txt([W - 53, 9, 43, 23], &self.count.to_string(), 1, WHITE, 1)
+            c.rect([W - 55, 12, 43, 22], 0x40ffffff, 11);
+            c.txt([W - 55, 12, 43, 22], &self.count.to_string(), SMALL, WHITE, 1)
         }
-        c.txt([70, 33, 18, 26], symbol, 5, DIM, 1);
-        c.txt([93, 33, W - 100, 26], action, 1, DIM, 0);
+        c.sym([66, 35, 20, 24], sym, 14, DIM);
+        c.txt([90, 35, W - 100, 24], action, SMALL, DIM, 0);
     }
     unsafe fn position(&mut self, p: POINT, mode: u32) {
         let px = |v: i32| (v as f32 * self.scale).round() as i32;
@@ -211,9 +193,9 @@ pub unsafe fn check(file: &Path) {
     let mut preview = Preview::new(null_mut(), &[file.to_owned(), file.to_owned()]).unwrap();
     preview.draw(1);
     assert!(preview.canvas.layer(preview.window, 0, 0));
-    let first = preview.canvas.pixels().to_vec();
+    let first = preview.canvas.pixels();
     assert_eq!(first[3], 0);
-    assert_eq!(first[((W * H / 2 + 40) * 4 + 3) as usize], 255);
+    assert_eq!(first[((W * H / 2 + 40) * 4 + 3) as usize] > 200, true);
     if let Some(p) = std::env::var_os("SZKLO_DRAG_FRAME") {
         fs::write(p, &first).unwrap()
     }

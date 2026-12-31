@@ -1,3 +1,4 @@
+//! The Open with chooser.
 use super::*;
 use windows::core::PCWSTR;
 use windows::Win32::UI::Shell::{IAssocHandler, SHAssocEnumHandlers, ASSOC_FILTER_NONE};
@@ -72,14 +73,14 @@ fn discover(path: PathBuf, recent: Option<PathBuf>, id: u64, tx: Wake, rx: Recei
                             .spawn()
                             .is_err()
                         {
-                            let _ = tx.send(Event::LaunchFailed);
+                            let _ = tx.send(failed());
                         }
                     } else if let Some((_, app)) = apps.get(index - usize::from(recent.is_some())) {
                         if drag::object(&[path])
                             .and_then(|obj| app.Invoke(&obj))
                             .is_err()
                         {
-                            let _ = tx.send(Event::LaunchFailed);
+                            let _ = tx.send(failed());
                         }
                     }
                 }
@@ -87,6 +88,15 @@ fn discover(path: PathBuf, recent: Option<PathBuf>, id: u64, tx: Wake, rx: Recei
         }
         windows_sys::Win32::System::Ole::OleUninitialize();
     }
+}
+fn failed() -> Event {
+    Event::Note(
+        tr(
+            "Nie udało się otworzyć pliku w tej aplikacji",
+            "Could not open the file in this app",
+        )
+        .into(),
+    )
 }
 impl Chooser {
     pub fn ready(&mut self, names: Vec<String>) {
@@ -118,83 +128,51 @@ impl Chooser {
                 .max((self.focus + 1).saturating_sub(PAGE));
         }
     }
-    pub fn draw(&self, c: &mut Canvas, w: i32, h: i32) {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+    pub fn draw(&self, app: &App, c: &mut Canvas, w: i32, h: i32) {
         let x = (w - 460) / 2;
         let y = (h - 414) / 2;
-        c.rect([x - 1, y - 1, 462, 416], SEL, 16);
-        c.rect([x, y, 460, 414], 0x222222, 15);
-        c.txt(
-            [x + 22, y + 10, 375, 37],
-            tr("Otwórz za pomocą", "Open with"),
-            4,
-            WHITE,
-            0,
-        );
-        c.button([x + 412, y + 12, 34, 33], "\u{e8bb}", "", Cancel, false);
-        c.txt([x + 23, y + 46, 411, 26], &label(&self.path), 1, DIM, 0);
-        c.rect([x + 19, y + 80, 422, 1], LINE, 0);
+        app.sheet(c, [x, y, 460, 414], 24);
+        let title = tr("Otwórz za pomocą", "Open with");
+        c.txt([x + 24, y + 12, 370, 36], title, TITLE, WHITE, 0);
+        c.button([x + 412, y + 13, 34, 34], Sym::Close, "", Cancel, false);
+        c.txt([x + 25, y + 46, 409, 24], &label(&self.path), SMALL, DIM, 0);
+        c.rect([x + 22, y + 80, 416, 1], LINE, 0);
         if self.names.is_empty() {
-            c.txt(
-                [x + 16, y + 124, 428, 38],
-                if self.loading {
-                    tr("Wyszukiwanie aplikacji…", "Finding apps…")
-                } else {
-                    tr("Brak powiązanych aplikacji", "No associated apps")
-                },
-                0,
-                DIM,
-                1,
-            );
+            let text = if self.loading {
+                tr("Wyszukiwanie aplikacji…", "Finding apps…")
+            } else {
+                tr("Brak powiązanych aplikacji", "No associated apps")
+            };
+            c.txt([x + 16, y + 124, 428, 38], text, BODY, DIM, 1)
         }
         for (i, name) in self.names.iter().enumerate().skip(self.first).take(PAGE) {
             let top = y + 89 + (i - self.first) as i32 * 39;
-            c.button(
-                [x + 12, top, 436, 37],
-                "\u{e737}",
-                name,
-                UseApp(i),
-                self.focus == i,
-            );
+            let b = [x + 14, top, 432, 37];
+            c.button(b, Sym::Apps, name, UseApp(i), self.focus == i)
         }
         if self.names.len() > PAGE {
-            c.button(
-                [x + 14, y + 326, 34, 30],
-                "\u{e70e}",
-                "",
-                AppPage(false),
-                false,
-            );
-            c.button(
-                [x + 412, y + 326, 34, 30],
-                "\u{e70d}",
-                "",
-                AppPage(true),
-                false,
-            );
-            c.txt(
-                [x + 60, y + 326, 340, 30],
-                &format!(
-                    "{} – {}  /  {}",
-                    self.first + 1,
-                    (self.first + PAGE).min(self.names.len()),
-                    self.names.len()
-                ),
-                1,
-                DIM,
-                1,
-            );
+            let row = y + 326;
+            c.button([x + 16, row, 34, 30], Sym::Back, "", AppPage(false), false);
+            c.button([x + 410, row, 34, 30], Sym::Next, "", AppPage(true), false);
+            let last = (self.first + PAGE).min(self.names.len());
+            let text = format!("{} – {last}  /  {}", self.first + 1, self.names.len());
+            c.txt([x + 60, row, 340, 30], &text, SMALL, DIM, 1)
         }
-        c.rect([x + 19, y + 359, 422, 1], LINE, 0);
+        c.rect([x + 22, y + 359, 416, 1], LINE, 0);
         c.button(
-            [x + 12, y + 366, 436, 38],
-            "\u{e8e5}",
+            [x + 14, y + 366, 432, 38],
+            Sym::Folder,
             tr("Wybierz program z dysku…", "Choose an app from disk…"),
             BrowseApp,
             self.current() == BrowseApp,
-        );
+        )
     }
 }
-unsafe fn browse(owner: HWND) -> Option<PathBuf> {
+/// The Windows file picker. It runs its own message loop.
+pub unsafe fn browse(owner: HWND) -> Option<PathBuf> {
     let mut buf = vec![0u16; 32768];
     let title = wide(tr("Wybierz aplikację", "Choose an app"));
     let filter = wide(tr(
@@ -224,11 +202,7 @@ impl App {
                 if self.sel.len() != 1 {
                     return;
                 }
-                let Some(item) = self
-                    .items
-                    .get(*self.sel.first().unwrap())
-                    .filter(|i| !i.dir)
-                else {
+                let Some(item) = self.chosen().filter(|i| !i.dir && i.trash.is_none()) else {
                     return;
                 };
                 let path = item.path.clone();
@@ -236,7 +210,7 @@ impl App {
                 let id = self.prop;
                 let (choice, rx) = channel();
                 self.note.clear();
-                self.dialog = Some(OpenWith);
+                self.show(OpenWith);
                 self.chooser = Some(Chooser {
                     id,
                     path: path.clone(),
@@ -271,29 +245,21 @@ impl App {
                     }
                 }
             }
-            BrowseApp => {
-                if let Some(p) = &self.chooser {
-                    if let Some(exe) = browse(self.hwnd) {
-                        if std::process::Command::new(&exe)
-                            .arg(&p.path)
-                            .spawn()
-                            .is_err()
-                        {
-                            self.note =
-                                tr("Nie można uruchomić programu", "Cannot start app").into()
-                        } else if let Some(ext) = p.path.extension() {
-                            if self.recent_apps.len() >= 32 {
-                                self.recent_apps.clear()
-                            }
-                            self.recent_apps.insert(ext.to_ascii_lowercase(), exe);
-                        }
-                        self.chooser = None;
-                        self.dialog = None;
-                    }
-                }
-            }
             _ => (),
         }
+    }
+    /// Start a program chosen by hand and offer it first next time.
+    pub fn launch(&mut self, path: &Path, exe: PathBuf) {
+        if std::process::Command::new(&exe).arg(path).spawn().is_err() {
+            self.note = tr("Nie można uruchomić programu", "Cannot start app").into()
+        } else if let Some(ext) = path.extension() {
+            if self.recent_apps.len() >= 32 {
+                self.recent_apps.clear()
+            }
+            self.recent_apps.insert(ext.to_ascii_lowercase(), exe);
+        }
+        self.chooser = None;
+        self.dialog = None
     }
 }
 #[cfg(test)]

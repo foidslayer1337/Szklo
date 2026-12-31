@@ -1,7 +1,6 @@
-//! Cargo build script. Render the original icons once, before linking the executable.
-use std::{env, fs, path::PathBuf};
+//! Original file icons, described as shapes on a 24 by 24 grid and drawn at any size.
 const WHITE: u32 = 0xffffff;
-fn sample(id: u32, x: f32, y: f32) -> u32 {
+fn sample(id: usize, x: f32, y: f32) -> u32 {
     let rect = |a: f32, b: f32, w: f32, h: f32, r: f32| {
         let u = x - x.clamp(a + r, a + w - r);
         let v = y - y.clamp(b + r, b + h - r);
@@ -176,59 +175,59 @@ fn sample(id: u32, x: f32, y: f32) -> u32 {
     }
     0
 }
-fn main() {
-    println!("cargo:rerun-if-changed=src/art.rs");
-    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    link_resources(&out);
-    for side in [23, 34, 46] {
-        let mut pixels = Vec::new();
-        for id in 0..19 {
-            for y in 0..side {
-                for x in 0..side {
-                    let mut sums = [0u32; 4];
-                    for j in 0..4 {
-                        for i in 0..4 {
-                            let coord = |p: i32| (p as f32 + 0.5) * 6. / side as f32;
-                            let rgb = sample(id, coord(4 * x + i), coord(4 * y + j));
-                            if rgb != 0 {
-                                sums[0] += rgb & 255;
-                                sums[1] += (rgb >> 8) & 255;
-                                sums[2] += rgb >> 16;
-                                sums[3] += 255;
-                            }
-                        }
+/// Premultiplied pixels, 16 samples each.
+pub fn draw(id: usize, side: i32) -> Vec<u32> {
+    let step = 6. / side as f32;
+    let mut out = Vec::with_capacity((side * side) as usize);
+    for y in 0..side {
+        for x in 0..side {
+            let mut sums = [0u32; 4];
+            for j in 0..4 {
+                for i in 0..4 {
+                    let coord = |p: i32| (p as f32 + 0.5) * step;
+                    let rgb = sample(id, coord(4 * x + i), coord(4 * y + j));
+                    if rgb != 0 {
+                        sums[0] += rgb & 255;
+                        sums[1] += (rgb >> 8) & 255;
+                        sums[2] += rgb >> 16;
+                        sums[3] += 255;
                     }
-                    pixels.extend(sums.map(|v| ((v + 8) / 16) as u8));
                 }
             }
+            let [b, g, r, a] = sums.map(|v| (v + 8) / 16);
+            out.push(a << 24 | r << 16 | g << 8 | b);
         }
-        fs::write(out.join(format!("icons{side}.bin")), pixels).unwrap();
     }
+    out
 }
-fn link_resources(out: &std::path::Path) {
-    println!("cargo:rerun-if-changed=Szklo.rc");
-    println!("cargo:rerun-if-changed=Szklo.ico");
-    println!("cargo:rerun-if-env-changed=RC");
-    let sdk = PathBuf::from(env::var_os("ProgramFiles(x86)").unwrap_or_default())
-        .join("Windows Kits/10/bin");
-    let rc = env::var_os("RC")
-        .map(PathBuf::from)
-        .or_else(|| {
-            fs::read_dir(sdk)
-                .ok()?
-                .flatten()
-                .map(|e| e.path().join("x64/rc.exe"))
-                .filter(|p| p.is_file())
-                .max()
-        })
-        .unwrap_or_else(|| "rc.exe".into());
-    let res = out.join("Szklo.res");
-    let status = std::process::Command::new(rc)
-        .args(["/nologo", "/fo"])
-        .arg(&res)
-        .arg("Szklo.rc")
-        .status()
-        .expect("Install the Windows SDK or set RC to rc.exe");
-    assert!(status.success(), "Failed to compile Szklo.rc");
-    println!("cargo:rustc-link-arg-bin=Szklo={}", res.display());
+/// The icon for a lower-case file extension.
+pub fn kind(ext: &str, folder: bool, drive: bool) -> usize {
+    if drive {
+        return 1;
+    }
+    if folder {
+        return 0;
+    }
+    match ext {
+        "jpg" | "jpeg" | "jxl" | "png" | "gif" | "webp" | "bmp" | "avif" | "heic" | "svg"
+        | "ico" | "tif" | "tiff" | "psd" | "raw" => 2,
+        "mp3" | "aac" | "flac" | "wav" | "ogg" | "opus" | "m4a" | "wma" | "aiff" | "mid" => 3,
+        "mp4" | "avi" | "mpeg" | "mov" | "mkv" | "webm" | "wmv" | "m4v" | "flv" => 4,
+        "zip" | "7z" | "rar" | "tar" | "gz" | "xz" | "bz2" | "zst" | "cab" => 5,
+        "exe" | "msi" | "msix" | "appx" | "com" | "scr" => 6,
+        "txt" | "md" | "rtf" | "log" | "nfo" | "srt" => 7,
+        "pdf" => 8,
+        "doc" | "docx" | "docm" | "odt" => 9,
+        "xls" | "xlsx" | "xlsm" | "csv" | "ods" => 10,
+        "ppt" | "pptx" | "odp" => 11,
+        "c" | "cpp" | "h" | "cs" | "java" | "js" | "ts" | "go" | "py" | "ps1" | "bat" | "cmd"
+        | "sh" | "lua" | "php" | "rb" | "swift" | "kt" => 12,
+        "rs" | "html" | "htm" => 13,
+        "css" | "scss" | "json" | "xml" | "yaml" | "yml" | "toml" | "ini" | "cfg" | "vue"
+        | "tsx" | "jsx" => 14,
+        "lnk" | "url" => 15,
+        "db" | "sqlite" | "sqlite3" | "sql" | "mdb" => 16,
+        "otf" | "ttf" | "woff" | "woff2" => 17,
+        _ => 18,
+    }
 }
