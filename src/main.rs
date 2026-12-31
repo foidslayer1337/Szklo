@@ -17,7 +17,11 @@ use windows_sys::Win32::{
     Storage::FileSystem::*,
     System::{Com::*, LibraryLoader::*},
     UI::{
-        Controls::{MARGINS, WM_MOUSELEAVE}, HiDpi::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*,
+        Controls::{MARGINS, WM_MOUSELEAVE},
+        HiDpi::*,
+        Input::KeyboardAndMouse::*,
+        Shell::*,
+        WindowsAndMessaging::*,
     },
 };
 mod app;
@@ -370,7 +374,10 @@ unsafe fn finish(hwnd: HWND, job: After) {
     match job {
         After::Drag(paths) => {
             if drag::start(hwnd, &paths).is_err() {
-                note = Some(tr("Nie udało się przeciągnąć plików", "Could not drag files"))
+                note = Some(tr(
+                    "Nie udało się przeciągnąć plików",
+                    "Could not drag files",
+                ))
             }
         }
         After::Native(paths, dir) => {
@@ -409,7 +416,10 @@ unsafe fn handle(a: &mut App, hwnd: HWND, m: u32, w: usize, l: isize) -> Option<
     if matches!(m, WM_NCHITTEST | WM_NCMOUSEMOVE | WM_NCLBUTTONUP) {
         ScreenToClient(hwnd, &mut p);
     }
-    let (x, y) = ((p.x as f32 / s).floor() as i32, (p.y as f32 / s).floor() as i32);
+    let (x, y) = (
+        (p.x as f32 / s).floor() as i32,
+        (p.y as f32 / s).floor() as i32,
+    );
     match m {
         WM_NCHITTEST => return Some(frame_hit(a, (x, y), width, height) as isize),
         WM_PRINTCLIENT | WM_PAINT => {
@@ -637,7 +647,10 @@ unsafe fn handle(a: &mut App, hwnd: HWND, m: u32, w: usize, l: isize) -> Option<
         }
         WM_SETCURSOR if l & 0xffff == HTCLIENT as isize => {
             let text = a.under(a.mouse) == Caret;
-            SetCursor(LoadCursorW(null_mut(), if text { IDC_IBEAM } else { IDC_ARROW }));
+            SetCursor(LoadCursorW(
+                null_mut(),
+                if text { IDC_IBEAM } else { IDC_ARROW },
+            ));
             return Some(1);
         }
         WM_CLOSE if a.busy => {
@@ -722,8 +735,8 @@ unsafe fn run(hwnd: HWND) {
     let mut msg: MSG = zeroed();
     let mut last: Option<std::time::Instant> = None;
     loop {
-        let moving = IsIconic(hwnd) == 0
-            && APP.with(|c| c.borrow().as_ref().is_some_and(|a| a.moving()));
+        let moving =
+            IsIconic(hwnd) == 0 && APP.with(|c| c.borrow().as_ref().is_some_and(|a| a.moving()));
         if !moving {
             last = None;
             if GetMessageW(&mut msg, null_mut(), 0, 0) <= 0 {

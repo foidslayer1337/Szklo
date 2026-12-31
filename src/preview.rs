@@ -102,7 +102,13 @@ impl Preview {
         c.txt([68, 9, W - 80 - badge, 26], &self.name, BOLD, WHITE, 0);
         if badge > 0 {
             c.rect([W - 55, 12, 43, 22], 0x40ffffff, 11);
-            c.txt([W - 55, 12, 43, 22], &self.count.to_string(), SMALL, WHITE, 1)
+            c.txt(
+                [W - 55, 12, 43, 22],
+                &self.count.to_string(),
+                SMALL,
+                WHITE,
+                1,
+            )
         }
         c.sym([66, 35, 20, 24], sym, 14, DIM);
         c.txt([90, 35, W - 100, 24], action, SMALL, DIM, 0);
@@ -195,7 +201,7 @@ pub unsafe fn check(file: &Path) {
     assert!(preview.canvas.layer(preview.window, 0, 0));
     let first = preview.canvas.pixels();
     assert_eq!(first[3], 0);
-    assert_eq!(first[((W * H / 2 + 40) * 4 + 3) as usize] > 200, true);
+    assert!(first[((W * H / 2 + 40) * 4 + 3) as usize] > 200);
     if let Some(p) = std::env::var_os("SZKLO_DRAG_FRAME") {
         fs::write(p, &first).unwrap()
     }

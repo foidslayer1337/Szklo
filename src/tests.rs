@@ -65,7 +65,10 @@ fn open(a: &mut App, p: &Path) {
     settle(a)
 }
 fn names(a: &App) -> Vec<&str> {
-    a.indices.iter().map(|&n| a.items[n].name.as_str()).collect()
+    a.indices
+        .iter()
+        .map(|&n| a.items[n].name.as_str())
+        .collect()
 }
 struct Screen(HDC);
 impl Screen {
@@ -126,6 +129,18 @@ fn queries() {
     assert!(hit("foto?.jpg", "foto7.jpg"));
     assert!(!hit("foto?.jpg", "foto77.jpg"));
     assert!(hit("", "cokolwiek"));
+}
+#[test]
+fn local_time() {
+    // Every six hours through a year, across both changes of the clocks.
+    for n in 0..1460 {
+        let t = std::time::UNIX_EPOCH + Duration::from_secs(1_767_225_600 + n * 21_600);
+        assert_eq!(local(t), chrono::DateTime::<chrono::Local>::from(t));
+        assert_eq!(
+            local(t).to_string(),
+            chrono::DateTime::<chrono::Local>::from(t).to_string()
+        )
+    }
 }
 #[test]
 fn natural_order() {
@@ -361,7 +376,9 @@ fn archives() {
             file: file.to_owned(),
             to: to.to_owned(),
         };
-        ops::run(0, &op, &|_| go).map_err(|e| println!("{e}")).is_ok()
+        ops::run(0, &op, &|_| go)
+            .map_err(|e| println!("{e}"))
+            .is_ok()
     };
     assert!(unzip(&to, &out, true));
     assert_eq!(
@@ -394,7 +411,10 @@ fn damage_repaints_exactly() {
     let _one = alone();
     let t = Temp::new("paint");
     for n in 0..80 {
-        t.file(&format!("Dokument {n:02}.{}", ["txt", "png", "zip"][n % 3]), b"abcd");
+        t.file(
+            &format!("Dokument {n:02}.{}", ["txt", "png", "zip"][n % 3]),
+            b"abcd",
+        );
     }
     unsafe {
         let mut a = app(&t);
@@ -458,7 +478,10 @@ fn every_view_at_every_size() {
     let _one = alone();
     let t = Temp::new("sizes");
     for n in 0..30 {
-        t.file(&format!("Plik o całkiem długiej nazwie numer {n}.txt"), b"abcd");
+        t.file(
+            &format!("Plik o całkiem długiej nazwie numer {n}.txt"),
+            b"abcd",
+        );
     }
     unsafe {
         let mut a = app(&t);
@@ -580,15 +603,19 @@ fn frames() {
         a.scale = dpi;
         let (w, h) = ((1180. * dpi) as i32, (760. * dpi) as i32);
         let save = |a: &mut App, name: &str| {
-            for _ in 0..150 {
+            for _ in 0..30 {
                 a.poll();
-                a.tick(0.05);
+                a.tick(0.2);
                 a.dirty = true;
                 s.frame(a, w, h);
-                thread::sleep(Duration::from_millis(8))
+                thread::sleep(Duration::from_millis(10))
             }
             let data = s.frame(a, w, h);
-            fs::write(PathBuf::from(&out).join(format!("{name}.{w}x{h}.bgra")), data).unwrap()
+            fs::write(
+                PathBuf::from(&out).join(format!("{name}.{w}x{h}.bgra")),
+                data,
+            )
+            .unwrap()
         };
         a.select(1, false, false);
         save(&mut a, "list");
@@ -607,5 +634,89 @@ fn frames() {
         a.act(Cancel);
         a.act(Peek);
         save(&mut a, "peek");
+    }
+}
+/// What a frame costs: `cargo test --release speed -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn speed() {
+    let _one = alone();
+    let t = Temp::new("speed");
+    for n in 0..2000 {
+        t.file(
+            &format!("Dokument {n:04}.{}", ["txt", "png", "zip"][n % 3]),
+            b"",
+        );
+    }
+    unsafe {
+        let start = Instant::now();
+        let mut a = app(&t);
+        println!("listing: state {:?}", start.elapsed());
+        let s = Screen::new();
+        for view in [0, 1, 3] {
+            let start = Instant::now();
+            open(&mut a, &t.0);
+            a.act(View(view));
+            a.scale = 1.5;
+            a.canvas = None;
+            a.dirty = true;
+            a.paint(s.0, false, 1770, 1140);
+            println!("listing: first frame of view {view} {:?}", start.elapsed());
+        }
+        a.act(View(0));
+        let start = Instant::now();
+        open(&mut a, &t.0);
+        println!("listing 2000 files  {:?}", start.elapsed());
+        let start = Instant::now();
+        let n = fs::read_dir(&t.0)
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().metadata().is_ok())
+            .count();
+        println!("listing raw {n}  {:?}", start.elapsed());
+        let start = Instant::now();
+        rank(&mut a.items);
+        println!("listing rank  {:?}", start.elapsed());
+        a.enter.snap(1.);
+        let s = Screen::new();
+        for (dpi, w, h) in [(1., 1180, 760), (1.5, 1920, 1080), (1.5, 2560, 1440)] {
+            a.scale = dpi;
+            a.act(Cancel);
+            a.act(View(0));
+            a.dirty = true;
+            a.paint(s.0, false, w, h);
+            let mut time = |name: &str, f: &mut dyn FnMut(&mut App, usize)| {
+                let start = Instant::now();
+                for n in 0..40 {
+                    f(&mut a, n);
+                    a.paint(s.0, false, w, h)
+                }
+                let ms = start.elapsed().as_secs_f64() * 25.;
+                println!("{w}x{h} {name:<18} {ms:6.2} ms")
+            };
+            time("whole window", &mut |a, _| a.dirty = true);
+            time("scrolling", &mut |a, n| {
+                a.scroll.snap(n as f32 * 7.);
+                let (w, h) = a.size;
+                a.touch(a.content(w, h))
+            });
+            time("pointer over rows", &mut |a, n| {
+                a.hover((500, 200 + n as i32 * 9));
+            });
+            a.act(Settings);
+            a.paint(s.0, false, w, h);
+            let mut time = |name: &str, f: &mut dyn FnMut(&mut App, usize)| {
+                let start = Instant::now();
+                for n in 0..40 {
+                    f(&mut a, n);
+                    a.paint(s.0, false, w, h)
+                }
+                let ms = start.elapsed().as_secs_f64() * 25.;
+                println!("{w}x{h} {name:<18} {ms:6.2} ms")
+            };
+            time("sheet opening", &mut |a, n| {
+                a.pop.v = n as f32 / 40.;
+                a.dirty = true
+            });
+        }
     }
 }

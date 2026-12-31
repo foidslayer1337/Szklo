@@ -806,7 +806,8 @@ impl App {
                         Ok(v) => self.listed(v),
                         Err(e) => {
                             let gone = !self.fresh && self.real() && !self.path.is_dir();
-                            if let Some(p) = gone.then(|| self.path.ancestors().find(|p| p.is_dir()))
+                            if let Some(p) =
+                                gone.then(|| self.path.ancestors().find(|p| p.is_dir()))
                             {
                                 self.go(p.unwrap_or(Path::new("")).to_owned());
                                 continue;
@@ -862,11 +863,7 @@ impl App {
                     let size = s
                         .map(|n| format!("{}  ({n} B)", bytes(n)))
                         .unwrap_or_else(|| tr("Niedostępny", "Unavailable").into());
-                    if let Some(f) = self
-                        .facts
-                        .iter_mut()
-                        .find(|f| f.0 == tr("Rozmiar", "Size"))
-                    {
+                    if let Some(f) = self.facts.iter_mut().find(|f| f.0 == tr("Rozmiar", "Size")) {
                         f.1 = size
                     }
                 }
@@ -1295,11 +1292,7 @@ impl App {
             }
             PeekStep(next) => {
                 let at = self.indices.binary_search(&self.focus).unwrap_or(0);
-                let to = if next {
-                    at + 1
-                } else {
-                    at.wrapping_sub(1)
-                };
+                let to = if next { at + 1 } else { at.wrapping_sub(1) };
                 if let Some(&n) = self.indices.get(to) {
                     self.select(n, false, false)
                 }
@@ -1432,7 +1425,11 @@ impl App {
             Terminal => {
                 if let Some(p) = self.target().or_else(|| real.then(|| self.path.clone())) {
                     if !shell::terminal(&p) {
-                        self.note = tr("Nie udało się otworzyć terminala", "Could not open a terminal").into()
+                        self.note = tr(
+                            "Nie udało się otworzyć terminala",
+                            "Could not open a terminal",
+                        )
+                        .into()
                     }
                 }
             }
@@ -1635,9 +1632,7 @@ impl App {
                 self.work(ops::Op::Rename(list), Way::Run)
             }
             Some(Delete) => self.work(ops::Op::Recycle(self.paths()), Way::Run),
-            Some(Erase) if self.bin() => {
-                self.work(ops::Op::Purge(self.deleted(true)), Way::Run)
-            }
+            Some(Erase) if self.bin() => self.work(ops::Op::Purge(self.deleted(true)), Way::Run),
             Some(Erase) => self.work(ops::Op::Erase(self.paths()), Way::Run),
             Some(EmptyBin) => self.work(ops::Op::Purge(self.deleted(false)), Way::Run),
             _ => (),
@@ -1855,7 +1850,11 @@ impl App {
         // One repeated letter walks through its matches.
         let first = text.chars().next().unwrap();
         let single = text.chars().all(|c| c == first);
-        let start = if single { first.to_string() } else { text.clone() };
+        let start = if single {
+            first.to_string()
+        } else {
+            text.clone()
+        };
         let at = self.indices.binary_search(&self.focus).unwrap_or(0);
         let from = at + usize::from(single && !self.sel.is_empty());
         let len = self.indices.len();
@@ -2013,10 +2012,7 @@ impl App {
         } else {
             BTreeSet::new()
         };
-        self.band = Some((
-            (self.mouse.0, self.mouse.1 + self.scroll.v as i32),
-            base,
-        ));
+        self.band = Some(((self.mouse.0, self.mouse.1 + self.scroll.v as i32), base));
         SetCapture(self.hwnd);
     }
     /// A press without movement picks the row like a normal click.

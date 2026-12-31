@@ -11,10 +11,58 @@ pub struct Info {
     pub top: usize,
 }
 const PLAIN: &[&str] = &[
-    "txt", "md", "log", "nfo", "srt", "csv", "tsv", "json", "xml", "yaml", "yml", "toml", "ini",
-    "cfg", "conf", "rs", "c", "cpp", "h", "hpp", "cs", "java", "js", "mjs", "ts", "jsx", "tsx",
-    "vue", "go", "py", "ps1", "bat", "cmd", "sh", "lua", "php", "rb", "swift", "kt", "html", "htm",
-    "css", "scss", "sql", "svg", "gradle", "properties", "gitignore", "env", "reg", "tex", "lock",
+    "txt",
+    "md",
+    "log",
+    "nfo",
+    "srt",
+    "csv",
+    "tsv",
+    "json",
+    "xml",
+    "yaml",
+    "yml",
+    "toml",
+    "ini",
+    "cfg",
+    "conf",
+    "rs",
+    "c",
+    "cpp",
+    "h",
+    "hpp",
+    "cs",
+    "java",
+    "js",
+    "mjs",
+    "ts",
+    "jsx",
+    "tsx",
+    "vue",
+    "go",
+    "py",
+    "ps1",
+    "bat",
+    "cmd",
+    "sh",
+    "lua",
+    "php",
+    "rb",
+    "swift",
+    "kt",
+    "html",
+    "htm",
+    "css",
+    "scss",
+    "sql",
+    "svg",
+    "gradle",
+    "properties",
+    "gitignore",
+    "env",
+    "reg",
+    "tex",
+    "lock",
 ];
 fn read_text(path: &Path) -> Option<Vec<String>> {
     let name = label(path).to_lowercase();
@@ -50,7 +98,7 @@ fn read_text(path: &Path) -> Option<Vec<String>> {
     )
 }
 fn utf16(data: &[u8], read: fn([u8; 2]) -> u16) -> String {
-    let units: Vec<u16> = data.chunks_exact(2).map(|c| read([c[0], c[1]])).collect();
+    let units: Vec<u16> = data.as_chunks().0.iter().map(|c| read(*c)).collect();
     String::from_utf16_lossy(&units)
 }
 /// Pixel size from the header of common picture formats.
@@ -201,7 +249,8 @@ impl App {
         let key = if i.cloud || i.trash.is_some() || drive {
             None
         } else if !small || (shell && own) {
-            let pictured = shell || own || matches!(art::kind(&i.ext, i.dir, false), 2 | 4 | 8..=11);
+            let pictured =
+                shell || own || matches!(art::kind(&i.ext, i.dir, false), 2 | 4 | 8..=11);
             pictured.then(|| thumbs::Key::File {
                 path: i.path.clone(),
                 stamp: i.date.map_or(0, |d| d.timestamp()),
@@ -247,7 +296,11 @@ impl App {
         }
         let Some(&n) = self.sel.first().filter(|_| self.sel.len() == 1) else {
             let text = match self.sel.len() {
-                0 => tr("Zaznacz plik, aby zobaczyć podgląd", "Select a file to preview it").into(),
+                0 => tr(
+                    "Zaznacz plik, aby zobaczyć podgląd",
+                    "Select a file to preview it",
+                )
+                .into(),
                 n => format!("{}: {n}", tr("Zaznaczone", "Selected")),
             };
             c.wrap([x + 24, y + h / 2 - 20, w - 48, 40], &text, SMALL, DIM);
@@ -269,7 +322,12 @@ impl App {
         } else {
             let kind = &self.items[n];
             let icon = if kind.dir { side / 2 } else { side };
-            self.face(c, n, [x + (w - icon) / 2, top + (side - icon) / 2, icon, icon], 12)
+            self.face(
+                c,
+                n,
+                [x + (w - icon) / 2, top + (side - icon) / 2, icon, icon],
+                12,
+            )
         }
         top += side + 14;
         let name = self.items[n].name.clone();
@@ -307,7 +365,13 @@ impl App {
             let lines = self.info.text.iter().enumerate().skip(self.info.top);
             for (k, (n, line)) in lines.take(rows as usize).enumerate() {
                 let y = body[1] + 10 + 17 * k as i32;
-                c.txt([body[0] + 4, y, 40, 17], &(n + 1).to_string(), MONO, FAINT, 2);
+                c.txt(
+                    [body[0] + 4, y, 40, 17],
+                    &(n + 1).to_string(),
+                    MONO,
+                    FAINT,
+                    2,
+                );
                 c.txt([body[0] + 58, y, body[2] - 72, 17], line, MONO, WHITE, 0)
             }
             c.restore(old)

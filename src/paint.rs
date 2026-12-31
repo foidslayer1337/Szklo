@@ -7,7 +7,7 @@ use std::rc::Rc;
 pub type Col = u32;
 pub const WHITE: Col = 0xfff5f6f8;
 pub const DIM: Col = 0xa8eef1f8;
-pub const FAINT: Col = 0x6beef1f8;
+pub const FAINT: Col = 0x8ceef1f8;
 pub const LINE: Col = 0x1cffffff;
 pub const MID: Col = 0x17ffffff;
 pub const SEL: Col = 0x2bffffff;
@@ -24,14 +24,36 @@ pub fn alpha(c: Col, percent: u32) -> Col {
 /// Scale all four channels by `a` / 256.
 #[inline(always)]
 fn mul(c: u32, a: u32) -> u32 {
-    let rb = ((c & 0xff00ff) * a >> 8) & 0xff00ff;
-    let ag = ((c >> 8) & 0xff00ff) * a & 0xff00ff00;
+    let rb = (((c & 0xff00ff) * a) >> 8) & 0xff00ff;
+    let ag = (((c >> 8) & 0xff00ff) * a) & 0xff00ff00;
     rb | ag
 }
 #[inline(always)]
 fn over(dst: u32, src: u32) -> u32 {
     let a = src >> 24;
     src + mul(dst, 256 - (a + (a >> 7)))
+}
+/// Lay one premultiplied colour over a row of pixels.
+fn cover_row(row: &mut [u32], c: u32) {
+    #[cfg(target_arch = "x86_64")]
+    let row = unsafe {
+        // The same arithmetic as `over` for four pixels at a time. Every x64 CPU has SSE2.
+        use std::arch::x86_64::*;
+        let a = c >> 24;
+        let keep = _mm_set1_epi16((256 - (a + (a >> 7))) as i16);
+        let (add, zero) = (_mm_set1_epi32(c as i32), _mm_setzero_si128());
+        let (blocks, rest) = row.as_chunks_mut::<4>();
+        for block in blocks {
+            let at = block.as_mut_ptr() as *mut __m128i;
+            let v = _mm_loadu_si128(at);
+            let half = |v| _mm_srli_epi16::<8>(_mm_mullo_epi16(v, keep));
+            let low = half(_mm_unpacklo_epi8(v, zero));
+            let high = half(_mm_unpackhi_epi8(v, zero));
+            _mm_storeu_si128(at, _mm_add_epi8(_mm_packus_epi16(low, high), add))
+        }
+        rest
+    };
+    row.iter_mut().for_each(|p| *p = over(*p, c))
 }
 #[inline(always)]
 fn mix(a: u32, b: u32, t: u32) -> u32 {
@@ -278,7 +300,7 @@ impl Canvas {
             match c >> 24 {
                 0 => (),
                 255 => row.fill(c),
-                _ => row.iter_mut().for_each(|d| *d = over(*d, c)),
+                _ => cover_row(row, c),
             }
         });
     }
@@ -296,30 +318,42 @@ impl Canvas {
         let reach = r.ceil() as i32 + band;
         let gain = strength * self.alpha as f32 / 256.;
         let [c0, d0, c1, d1] = self.clip;
+        let light = |px: f32, py: f32| -> u32 {
+            let d = -sdf(px, py, hw, hh, r);
+            if d <= -0.5 || d > 1.4 * s {
+                return 0;
+            }
+            let line = (1. - (d - 0.55 * s).abs() / (0.85 * s)).max(0.);
+            let (nx, ny) = normal(px, py, hw, hh, r);
+            let facing = nx * -0.49 + ny * -0.87;
+            let lit = 0.20 + 0.80 * facing.max(0.).powf(1.7) + 0.42 * (-facing).max(0.).powf(2.4);
+            ((gain * line * lit * (d + 0.5).min(1.)).min(1.) * 255.) as u32 * 0x01010101
+        };
         for y in y0.max(d0)..y1.min(d1) {
+            let py = y as f32 + 0.5 - cy;
             let curved = y < y0 + reach || y >= y1 - reach;
             let edge = y < y0 + band || y >= y1 - band;
             let width = if curved { reach } else { band };
-            let parts = if edge || 2 * width >= x1 - x0 {
+            let ends = if 2 * width >= x1 - x0 {
                 [(x0, x1), (0, 0)]
             } else {
+                if edge {
+                    // Between the corners the light is the same all along the edge.
+                    let c = light(0., py);
+                    let (a, b) = ((x0 + width).max(c0), (x1 - width).min(c1));
+                    if c > 0 && a < b {
+                        cover_row(self.row(y, a, b), c)
+                    }
+                }
                 [(x0, x0 + width), (x1 - width, x1)]
             };
-            for (a, b) in parts {
+            for (a, b) in ends {
                 for x in a.max(c0)..b.min(c1) {
-                    let (px, py) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
-                    let d = -sdf(px, py, hw, hh, r);
-                    if d <= -0.5 || d > 1.4 * s {
-                        continue;
+                    let c = light(x as f32 + 0.5 - cx, py);
+                    if c > 0 {
+                        let p = &mut self.row(y, x, x + 1)[0];
+                        *p = over(*p, c)
                     }
-                    let line = (1. - (d - 0.55 * s).abs() / (0.85 * s)).max(0.);
-                    let (nx, ny) = normal(px, py, hw, hh, r);
-                    let facing = nx * -0.49 + ny * -0.87;
-                    let lit =
-                        0.20 + 0.80 * facing.max(0.).powf(1.7) + 0.42 * (-facing).max(0.).powf(2.4);
-                    let a = (gain * line * lit * (d + 0.5).min(1.)).min(1.) * 255.;
-                    let p = &mut self.row(y, x, x + 1)[0];
-                    *p = over(*p, a as u32 * 0x01010101);
                 }
             }
         }
@@ -336,27 +370,37 @@ impl Canvas {
         let [c0, d0, c1, d1] = self.clip;
         let gain = strength * self.alpha as f32 / 256. * 255.;
         let hole = r.ceil() as i32 + 1;
+        let dark = |px: f32, py: f32| -> u32 {
+            let out = (sdf(px, py, hw, hh, r) + 0.5).clamp(0., 1.);
+            if out == 0. {
+                return 0;
+            }
+            let d = sdf(px, py - drop, hw - soft * 0.35, hh - soft * 0.35, r);
+            let t = ((d + soft) / (2. * soft)).clamp(0., 1.);
+            let fall = 1. - t * t * (3. - 2. * t);
+            ((gain * fall * fall * out) as u32) << 24
+        };
+        let bend = hole + (soft * 0.5).ceil() as i32;
         for y in (y0 - grow).max(d0)..(y1 + grow + drop as i32).min(d1) {
-            let straight = y >= y0 + hole && y < y1 - hole;
-            let parts = if straight {
+            let py = y as f32 + 0.5 - cy;
+            let parts = if y >= y0 + hole && y < y1 - hole {
                 [(x0 - grow, x0), (x1, x1 + grow)]
-            } else {
+            } else if 2 * bend >= x1 - x0 {
                 [(x0 - grow, x1 + grow), (0, 0)]
+            } else {
+                let c = dark(0., py);
+                let (a, b) = ((x0 + bend).max(c0), (x1 - bend).min(c1));
+                if c > 0 && a < b {
+                    cover_row(self.row(y, a, b), c)
+                }
+                [(x0 - grow, x0 + bend), (x1 - bend, x1 + grow)]
             };
             for (a, b) in parts {
                 for x in a.max(c0)..b.min(c1) {
-                    let (px, py) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
-                    let out = (sdf(px, py, hw, hh, r) + 0.5).clamp(0., 1.);
-                    if out == 0. {
-                        continue;
-                    }
-                    let d = sdf(px, py - drop, hw - soft * 0.35, hh - soft * 0.35, r);
-                    let t = ((d + soft) / (2. * soft)).clamp(0., 1.);
-                    let fall = 1. - t * t * (3. - 2. * t);
-                    let a = (gain * fall * fall * out) as u32;
-                    if a > 0 {
+                    let c = dark(x as f32 + 0.5 - cx, py);
+                    if c > 0 {
                         let p = &mut self.row(y, x, x + 1)[0];
-                        *p = over(*p, a << 24);
+                        *p = over(*p, c)
                     }
                 }
             }
@@ -406,25 +450,7 @@ impl Canvas {
         };
         // A small copy of the backdrop, averaged, blurred and tinted once.
         let (w, h) = ((x1 - x0 + k - 1) / k, (y1 - y0 + k - 1) / k);
-        let mut small = vec![0u32; (w * h) as usize];
-        let shift = 2 * k.trailing_zeros();
-        for v in 0..h {
-            let line = &mut small[(v * w) as usize..((v + 1) * w) as usize];
-            for (u, out) in line.iter_mut().enumerate() {
-                let (mut rb, mut ag) = (0u64, 0u64);
-                for j in 0..k {
-                    let y = (y0 + v * k + j).min(y1 - 1).clamp(0, self.h - 1) as usize;
-                    for i in 0..k {
-                        let x = (x0 + u as i32 * k + i).min(x1 - 1).clamp(0, self.w - 1);
-                        let p = unsafe { *self.bits.add(y * self.stride as usize + x as usize) };
-                        rb += (p & 0xff00ff) as u64;
-                        ag += ((p >> 8) & 0xff00ff) as u64;
-                    }
-                }
-                let unpack = |v: u64| ((v >> shift) & 0xff | ((v >> 16 >> shift) & 0xff) << 16) as u32;
-                *out = unpack(rb) | unpack(ag) << 8;
-            }
-        }
+        let mut small = self.shrink(area, k, w, h);
         let step = (radius / k as f32).round().max(1.) as i32;
         for _ in 0..2 {
             blur(&mut small, w, h, step)
@@ -441,7 +467,6 @@ impl Canvas {
         }
         // Interior rows interpolate the small picture; the rim looks further inside.
         let (hw, hh) = ((x1 - x0) as f32 / 2., (y1 - y0) as f32 / 2.);
-        let (cx, cy) = (x0 as f32 + hw, y0 as f32 + hh);
         let rad = (r as f32 * self.s).min(hw).min(hh);
         let bend = if liquid {
             self.style.bend as f32 / 100.
@@ -469,36 +494,135 @@ impl Canvas {
                 (fy & 255) as u32,
             )
         };
+        let glow = |d: f32| ((1. - d / bezel).powi(2) * shine as f32 * 0.22) as u32 * 0x01010101;
         let opacity = self.alpha;
-        let inner = bezel.ceil() as i32;
+        // Away from the left and right edge the bending only depends on the row, so one line
+        // of the small picture is prepared and then stretched.
+        let ends = bezel.max(rad).ceil() as i32 + k;
+        let (flat0, flat1) = (x0 + ends, x1 - ends);
+        let mut line = vec![0u32; w as usize];
+        let mut ready = i32::MIN;
         self.shape(area, rad, |row, x, y, cover| {
-            let cover = cover * opacity >> 8;
-            let calm = y >= y0 + inner && y < y1 - inner;
-            for (i, p) in row.iter_mut().enumerate() {
-                let x = x + i as i32;
-                let (lx, ly) = ((x - x0) as f32 + 0.5, (y - y0) as f32 + 0.5);
-                let c = if calm && x >= x0 + inner && x < x1 - inner || inner == 0 {
-                    sample(lx, ly)
-                } else {
-                    let (qx, qy) = (lx + x0 as f32 - cx, ly + y0 as f32 - cy);
-                    let d = -sdf(qx, qy, hw, hh, rad);
+            let cover = (cover * opacity) >> 8;
+            let end = x + row.len() as i32;
+            let (a, b) = (flat0.clamp(x, end), flat1.clamp(x, end));
+            if a < b {
+                if ready != y {
+                    ready = y;
+                    let ly = (y - y0) as f32 + 0.5;
+                    let up = ly < hh;
+                    let d = if up { ly } else { 2. * hh - ly };
                     if d >= bezel {
+                        stretch_down(&small, w, h, ly / k as f32, !0, &mut line)
+                    } else {
+                        let push = table[(d * 64. / bezel) as usize] * if up { 1. } else { -1. };
+                        for (by, mask) in [(1., 0xff00ff00), (1.12, 0xff0000), (0.88, 0xff)] {
+                            let v = (ly + push * by) / k as f32;
+                            stretch_down(&small, w, h, v, mask, &mut line)
+                        }
+                        let light = glow(d);
+                        line.iter_mut().for_each(|p| *p = over(*p, light))
+                    }
+                }
+                let part = &mut row[(a - x) as usize..(b - x) as usize];
+                stretch_right(&line, a - x0, k, part, cover)
+            }
+            let start = x;
+            // Beside the straight part of a side only the column matters.
+            let ly = (y - y0) as f32 + 0.5;
+            let upright = a < b && ly.min(2. * hh - ly) >= ends as f32;
+            for (from, to) in [(x, a.min(b)), (a.max(b), end)] {
+                for x in from..to {
+                    let lx = (x - x0) as f32 + 0.5;
+                    let (qx, qy) = (lx - hw, ly - hh);
+                    let d = if upright {
+                        lx.min(2. * hw - lx)
+                    } else {
+                        -sdf(qx, qy, hw, hh, rad)
+                    };
+                    let c = if upright {
+                        let along = |x: f32| {
+                            let f = ((x / k as f32 - 0.5).clamp(0., (w - 1) as f32) * 256.) as i32;
+                            let (u, t) = ((f >> 8) as usize, (f & 255) as u32);
+                            mix(line[u], line[(u + 1).min(w as usize - 1)], t)
+                        };
+                        if d >= bezel {
+                            along(lx)
+                        } else {
+                            let push = table[(d * 64. / bezel) as usize] * qx.signum();
+                            let c = along(lx - push) & 0xff00ff00
+                                | along(lx - push * 1.12) & 0xff0000
+                                | along(lx - push * 0.88) & 0xff;
+                            over(c, glow(d))
+                        }
+                    } else if d >= bezel {
                         sample(lx, ly)
                     } else {
                         let (nx, ny) = normal(qx, qy, hw, hh, rad);
                         let push = table[(d.max(0.) * 64. / bezel) as usize];
                         let at = |k: f32| sample(lx - nx * push * k, ly - ny * push * k);
                         // Colours part slightly in the bent rim.
-                        let c =
-                            at(1.) & 0xff00ff00 | at(1.12) & 0xff0000 | at(0.88) & 0xff;
-                        let glow = (1. - d / bezel).powi(2) * shine as f32 * 0.22;
-                        over(c, glow as u32 * 0x01010101)
-                    }
-                };
-                *p = if cover == 256 { c } else { mix(*p, c, cover) };
+                        let c = at(1.) & 0xff00ff00 | at(1.12) & 0xff0000 | at(0.88) & 0xff;
+                        over(c, glow(d.max(0.)))
+                    };
+                    let p = &mut row[(x - start) as usize];
+                    *p = if cover == 256 { c } else { mix(*p, c, cover) }
+                }
             }
         });
-        self.rim(b, r, if liquid { 0.12 + shine as f32 / 110. } else { 0.16 });
+        self.rim(
+            b,
+            r,
+            if liquid {
+                0.12 + shine as f32 / 110.
+            } else {
+                0.16
+            },
+        );
+    }
+    /// The averages of blocks of `k` by `k` pixels.
+    fn shrink(&self, [x0, y0, x1, y1]: [i32; 4], k: i32, w: i32, h: i32) -> Vec<u32> {
+        let mut out = vec![0u32; (w * h) as usize];
+        let shift = 2 * k.trailing_zeros();
+        let source = |y: i32| unsafe {
+            let y = y.min(y1 - 1).clamp(0, self.h - 1) as usize;
+            std::slice::from_raw_parts(self.bits.add(y * self.stride as usize), self.w as usize)
+        };
+        let unpack = |v: u32| v >> shift & 0xff00ff;
+        // Whole blocks inside the window. The rest looks at the nearest pixel that exists.
+        let easy = if x0 >= 0 {
+            (x1.min(self.w) - x0) / k
+        } else {
+            0
+        };
+        let mut sums = vec![(0u32, 0u32); w as usize];
+        for v in 0..h {
+            sums.fill((0, 0));
+            for j in 0..k {
+                let line = source(y0 + v * k + j);
+                if easy > 0 {
+                    let blocks = line[x0 as usize..].chunks_exact(k as usize);
+                    for (sum, block) in sums[..easy as usize].iter_mut().zip(blocks) {
+                        for p in block {
+                            sum.0 += p & 0xff00ff;
+                            sum.1 += p >> 8 & 0xff00ff
+                        }
+                    }
+                }
+                for u in easy..w {
+                    for i in 0..k {
+                        let x = (x0 + u * k + i).min(x1 - 1).clamp(0, self.w - 1);
+                        let p = line[x as usize];
+                        sums[u as usize].0 += p & 0xff00ff;
+                        sums[u as usize].1 += p >> 8 & 0xff00ff
+                    }
+                }
+            }
+            for (out, sum) in out[(v * w) as usize..].iter_mut().zip(&sums) {
+                *out = unpack(sum.0) | unpack(sum.1) << 8
+            }
+        }
+        out
     }
     /// Parts of the last frame that depend on the pixels below them.
     pub fn grow(&self, mut r: [i32; 4]) -> [i32; 4] {
@@ -539,12 +663,7 @@ impl Canvas {
     pub fn begin(&mut self, part: Option<[i32; 4]>, mouse: (i32, i32)) {
         let full = [0, 0, self.w, self.h];
         let c = part.unwrap_or(full);
-        self.clip = [
-            c[0].max(0),
-            c[1].max(0),
-            c[2].min(self.w),
-            c[3].min(self.h),
-        ];
+        self.clip = [c[0].max(0), c[1].max(0), c[2].min(self.w), c[3].min(self.h)];
         self.dy = 0;
         self.alpha = 256;
         self.mouse = mouse;
@@ -668,10 +787,10 @@ impl Canvas {
             return;
         }
         let exact = (w, h) == (m.w, m.h);
-        let opacity = opacity * self.alpha >> 8;
+        let opacity = (opacity * self.alpha) >> 8;
         let (kx, ky) = (m.w as f32 / w as f32, m.h as f32 / h as f32);
         self.shape(area, r, |row, x, y, cover| {
-            let cover = cover * opacity >> 8;
+            let cover = (cover * opacity) >> 8;
             let (u, v) = (x - area[0], y - area[1]);
             if exact {
                 let src = &m.px[(v * m.w + u) as usize..];
@@ -789,6 +908,41 @@ fn vivid(p: u32) -> u32 {
     let boost = |v: i32| (grey + (v - grey) * 360 / 256).clamp(0, a) as u32;
     p & 0xff000000 | boost(r) << 16 | boost(g) << 8 | boost(b)
 }
+/// One line between two lines of a small picture. Only the channels in `mask` are written.
+fn stretch_down(small: &[u32], w: i32, h: i32, y: f32, mask: u32, line: &mut [u32]) {
+    let f = ((y - 0.5).clamp(0., (h - 1) as f32) * 256.) as i32;
+    let row = |v: i32| &small[(v.min(h - 1) * w) as usize..][..w as usize];
+    let (a, b, t) = (row(f >> 8), row((f >> 8) + 1), (f & 255) as u32);
+    for ((out, a), b) in line.iter_mut().zip(a).zip(b) {
+        *out = *out & !mask | mix(*a, *b, t) & mask
+    }
+}
+/// Widen a line `k` times, starting `from` pixels into the result.
+fn stretch_right(line: &[u32], from: i32, k: i32, out: &mut [u32], cover: u32) {
+    let last = line.len() - 1;
+    let shift = k.trailing_zeros();
+    for (i, p) in out.iter_mut().enumerate() {
+        let f = (((2 * (from + i as i32) + 1) * 128) >> shift) - 128;
+        let u = (f >> 8) as usize;
+        let c = blend(line[u.min(last)], line[(u + 1).min(last)], (f & 255) as u32);
+        *p = if cover == 256 { c } else { blend(*p, c, cover) }
+    }
+}
+/// `mix` with all channels in one register.
+#[inline(always)]
+fn blend(a: u32, b: u32, t: u32) -> u32 {
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        use std::arch::x86_64::*;
+        let wide = |v: u32| _mm_unpacklo_epi8(_mm_cvtsi32_si128(v as i32), _mm_setzero_si128());
+        let part =
+            |v, k: u32| _mm_srli_epi16::<8>(_mm_mullo_epi16(wide(v), _mm_set1_epi16(k as i16)));
+        let sum = _mm_add_epi16(part(a, 256 - t), part(b, t));
+        _mm_cvtsi128_si32(_mm_packus_epi16(sum, sum)) as u32
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    mix(a, b, t)
+}
 /// Box blur of radius `r` in both directions. Cost does not depend on the radius.
 fn blur(px: &mut [u32], w: i32, h: i32, r: i32) {
     let mut line = vec![0u32; w.max(h) as usize];
@@ -800,12 +954,7 @@ fn blur(px: &mut [u32], w: i32, h: i32, r: i32) {
         for (i, v) in line[..len as usize].iter_mut().enumerate() {
             *v = px[start + i * step]
         }
-        let split = |v: u32| {
-            (
-                (v & 0xff00ff) as u64 | ((v >> 8 & 0xff00ff) as u64) << 32,
-            )
-                .0
-        };
+        let split = |v: u32| ((v & 0xff00ff) as u64 | ((v >> 8 & 0xff00ff) as u64) << 32,).0;
         // Four sums of up to 16 bits each travel in one register.
         let n = 2 * r as u64 + 1;
         let scale = 65536 / n as u32;
@@ -815,8 +964,7 @@ fn blur(px: &mut [u32], w: i32, h: i32, r: i32) {
         }
         for i in 0..len {
             let ch = |s: u32| (((sum >> s & 0xffff) as u32 * scale + 32768) >> 16).min(255);
-            px[start + i as usize * step] =
-                ch(0) | ch(32) << 8 | ch(16) << 16 | ch(48) << 24;
+            px[start + i as usize * step] = ch(0) | ch(32) << 8 | ch(16) << 16 | ch(48) << 24;
             sum += split(line[(i + r + 1).min(len - 1) as usize]);
             sum -= split(line[(i - r).max(0) as usize]);
         }

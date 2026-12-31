@@ -54,7 +54,9 @@ impl Field {
     fn next(&self, word: bool) -> usize {
         let tail = &self.text[self.cur..];
         if word {
-            let skip = tail.find(|c: char| !c.is_alphanumeric()).unwrap_or(tail.len());
+            let skip = tail
+                .find(|c: char| !c.is_alphanumeric())
+                .unwrap_or(tail.len());
             let gap = tail[skip..]
                 .find(char::is_alphanumeric)
                 .unwrap_or(tail.len() - skip);
@@ -153,7 +155,11 @@ impl Field {
         let r = self.range();
         if !r.is_empty() {
             let (a, z) = (unit(stops[index(r.start)]), unit(stops[index(r.end)]));
-            c.rect([x + a - shift, y + h / 2 - 11, z - a, 22], alpha(accent, 45), 4)
+            c.rect(
+                [x + a - shift, y + h / 2 - 11, z - a, 22],
+                alpha(accent, 45),
+                4,
+            )
         }
         let room = total + 8;
         c.txt([x - shift, y, room.max(w), h], &self.text, font, WHITE, 0);

@@ -101,9 +101,9 @@ unsafe fn shell(
     op.wFunc = func;
     op.pFrom = from.as_ptr();
     op.pTo = to.as_ptr();
-    let mut flags = flags | FOF_WANTMAPPINGHANDLE as u32 | FOF_NOCONFIRMMKDIR as u32;
+    let mut flags = flags | FOF_WANTMAPPINGHANDLE | FOF_NOCONFIRMMKDIR;
     if hwnd == 0 {
-        flags |= (FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI) as u32
+        flags |= FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI
     }
     op.fFlags = flags as u16;
     let code = SHFileOperationW(&mut op);
@@ -129,9 +129,11 @@ unsafe fn shell(
             )
             .into(),
             0x78 | 5 => tr("Odmowa dostępu", "Access denied").into(),
-            0x79 | 0x7c | 206 => {
-                tr("Ścieżka jest za długa lub błędna", "The path is too long or invalid").into()
-            }
+            0x79 | 0x7c | 206 => tr(
+                "Ścieżka jest za długa lub błędna",
+                "The path is too long or invalid",
+            )
+            .into(),
             _ => format!(
                 "{} (0x{code:X})",
                 tr("Operacja nie powiodła się", "The operation failed")
@@ -178,7 +180,7 @@ fn transfer(hwnd: usize, paths: &[PathBuf], dir: &Path, cut: bool) -> Result<Mad
     let unique = to.iter().collect::<HashSet<_>>().len() == to.len();
     if unique && !to.iter().any(|p| exists(p)) {
         // Exact targets leave an exact history to undo.
-        unsafe { shell(hwnd, func, &paths, &to, FOF_MULTIDESTFILES as u32)? };
+        unsafe { shell(hwnd, func, &paths, &to, FOF_MULTIDESTFILES)? };
         return Ok(paths
             .into_iter()
             .zip(to)
@@ -220,7 +222,8 @@ fn rename_all(list: &[(PathBuf, PathBuf)]) -> Result<Made, Fail> {
     let mut steps: Made = vec![];
     if clash {
         // Swap through temporary names when old and new names overlap.
-        let hop = |n: usize, p: &Path| p.with_file_name(format!("~szklo-{}-{n}", std::process::id()));
+        let hop =
+            |n: usize, p: &Path| p.with_file_name(format!("~szklo-{}-{n}", std::process::id()));
         for (n, (from, _)) in list.iter().enumerate() {
             steps.push((from.clone(), hop(n, from)))
         }
@@ -285,7 +288,8 @@ fn compress(paths: &[PathBuf], to: fs::File, report: Report) -> Result<(), Fail>
     use zip::{write::SimpleFileOptions, CompressionMethod};
     let mut files = vec![];
     let mut all = 0;
-    let mut stack: Vec<(PathBuf, String)> = paths.iter().rev().map(|p| (p.clone(), label(p))).collect();
+    let mut stack: Vec<(PathBuf, String)> =
+        paths.iter().rev().map(|p| (p.clone(), label(p))).collect();
     while let Some((path, name)) = stack.pop() {
         if !report(0) {
             return Err(stopped());
@@ -297,7 +301,10 @@ fn compress(paths: &[PathBuf], to: fs::File, report: Report) -> Result<(), Fail>
         if m.is_dir() {
             for e in fs::read_dir(&path)? {
                 let e = e?;
-                stack.push((e.path(), format!("{name}/{}", e.file_name().to_string_lossy())))
+                stack.push((
+                    e.path(),
+                    format!("{name}/{}", e.file_name().to_string_lossy()),
+                ))
             }
         }
         all += m.len();
@@ -309,7 +316,10 @@ fn compress(paths: &[PathBuf], to: fs::File, report: Report) -> Result<(), Fail>
         let packed = matches!(
             art::kind(&extension(&path), false, false),
             2..=5 | 8..=11
-        ) && !matches!(extension(&path).as_str(), "bmp" | "wav" | "svg" | "csv" | "tar" | "doc" | "xls");
+        ) && !matches!(
+            extension(&path).as_str(),
+            "bmp" | "wav" | "svg" | "csv" | "tar" | "doc" | "xls"
+        );
         let mut o = SimpleFileOptions::default()
             .compression_method(if packed {
                 CompressionMethod::Stored
@@ -334,7 +344,13 @@ fn compress(paths: &[PathBuf], to: fs::File, report: Report) -> Result<(), Fail>
             out.add_directory(name, o)?
         } else {
             out.start_file(name, o)?;
-            pour(&mut fs::File::open(&path)?, &mut out, &mut done, all, report)?
+            pour(
+                &mut fs::File::open(&path)?,
+                &mut out,
+                &mut done,
+                all,
+                report,
+            )?
         }
     }
     out.finish()?.flush()?;
@@ -425,7 +441,10 @@ pub fn bin_error(e: &trash::Error) -> String {
     match e {
         trash::Error::RestoreCollision { path, .. } => format!(
             "{} {}",
-            tr("W starym miejscu jest już:", "The old location already has:"),
+            tr(
+                "W starym miejscu jest już:",
+                "The old location already has:"
+            ),
             label(path)
         ),
         _ => tr(
@@ -458,14 +477,14 @@ fn restore(paths: &[PathBuf]) -> Result<(), Fail> {
 unsafe fn recycle(hwnd: usize, paths: &[PathBuf]) -> Result<Made, Fail> {
     // Szkło asked already. Windows still warns before anything is lost for good.
     let flags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING;
-    shell(hwnd, FO_DELETE, paths, &[], flags as u32)
+    shell(hwnd, FO_DELETE, paths, &[], flags)
 }
 pub fn run(hwnd: usize, op: &Op, report: Report) -> Result<Made, Fail> {
     unsafe {
         match op {
             Op::Transfer { paths, dir, cut } => transfer(hwnd, paths, dir, *cut),
             Op::Recycle(paths) => recycle(hwnd, paths),
-            Op::Erase(paths) => shell(hwnd, FO_DELETE, paths, &[], FOF_NOCONFIRMATION as u32),
+            Op::Erase(paths) => shell(hwnd, FO_DELETE, paths, &[], FOF_NOCONFIRMATION),
             Op::Create { path, dir } => {
                 if *dir {
                     fs::create_dir(path)?
@@ -480,7 +499,10 @@ pub fn run(hwnd: usize, op: &Op, report: Report) -> Result<Made, Fail> {
             Op::Rename(list) => rename_all(list),
             Op::Zip { paths, to } => {
                 // Fails for an existing file, which then stays as it is.
-                let file = fs::OpenOptions::new().write(true).create_new(true).open(to)?;
+                let file = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(to)?;
                 if let Err(e) = compress(paths, file, report) {
                     let _ = fs::remove_file(to);
                     return Err(e);
@@ -529,7 +551,7 @@ pub fn undo(hwnd: usize, done: &Done) -> Result<(), Fail> {
                 .into());
             }
             let old: Vec<PathBuf> = done.made.iter().map(|v| v.0.clone()).collect();
-            unsafe { shell(hwnd, FO_MOVE, &made, &old, FOF_MULTIDESTFILES as u32)? };
+            unsafe { shell(hwnd, FO_MOVE, &made, &old, FOF_MULTIDESTFILES)? };
         }
         Op::Rename(_) => {
             let back: Vec<_> = done

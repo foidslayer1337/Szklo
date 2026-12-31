@@ -323,11 +323,7 @@ impl App {
         if self.drop_on == Some(Address) {
             let [x, _, bw, _] = area;
             let t = self.top() - 6;
-            c.rect(
-                [x, t, bw, h - t - 8],
-                alpha(self.style.accent(), 14),
-                16,
-            )
+            c.rect([x, t, bw, h - t - 8], alpha(self.style.accent(), 14), 16)
         }
         c.alpha = (self.enter.v * 256.) as u32;
         self.rows(c, h, false);
@@ -339,7 +335,12 @@ impl App {
         if let Some((start, _)) = &self.band {
             let y = start.1 - self.scroll.v as i32;
             let (mx, my) = self.mouse;
-            let b = [start.0.min(mx), y.min(my), (start.0 - mx).abs(), (y - my).abs()];
+            let b = [
+                start.0.min(mx),
+                y.min(my),
+                (start.0 - mx).abs(),
+                (y - my).abs(),
+            ];
             if b[2] > 3 || b[3] > 3 {
                 c.rect(b, alpha(self.style.accent(), 24), 5);
                 c.rim(b, 5, 0.9)
@@ -368,11 +369,20 @@ impl App {
         }
         let search = !self.query.is_empty();
         let (sym, text) = if search {
-            (Sym::Search, tr("Brak pasujących elementów", "No matching items"))
+            (
+                Sym::Search,
+                tr("Brak pasujących elementów", "No matching items"),
+            )
         } else if self.bin() {
-            (Sym::Trash, tr("Kosz jest pusty", "The Recycle Bin is empty"))
+            (
+                Sym::Trash,
+                tr("Kosz jest pusty", "The Recycle Bin is empty"),
+            )
         } else {
-            (Sym::Folder, tr("Ten folder jest pusty", "This folder is empty"))
+            (
+                Sym::Folder,
+                tr("Ten folder jest pusty", "This folder is empty"),
+            )
         };
         c.sym([x, y - 70, bw, 56], sym, 46, FAINT);
         c.txt([x, y - 6, bw, 28], text, BODY, DIM, 1);
@@ -470,8 +480,19 @@ impl App {
             c.txt([x + 74, y + 38, w - 88, 24], text, SMALL, DIM, 0);
             return;
         };
-        gauge(c, [x + 74, y + 42, w - 90, 7], free, all, self.style.accent());
-        let text = format!("{} {} {}", bytes(free), tr("wolne z", "free of"), bytes(all));
+        gauge(
+            c,
+            [x + 74, y + 42, w - 90, 7],
+            free,
+            all,
+            self.style.accent(),
+        );
+        let text = format!(
+            "{} {} {}",
+            bytes(free),
+            tr("wolne z", "free of"),
+            bytes(all)
+        );
         c.txt([x + 74, y + 54, w - 88, 22], &text, SMALL, DIM, 0)
     }
     fn tile(&mut self, c: &mut Canvas, id: usize, b: Box4) {
@@ -496,8 +517,10 @@ impl App {
         c.rim(b, 8, 0.9);
         let inner = [b[0] + 8, b[1], b[2] - 16, b[3]];
         self.field.draw(c, inner, BODY, self.style.accent());
-        c.hits
-            .push(([b[0], b[1] - self.scroll.v.round() as i32, b[2], b[3]], Caret))
+        c.hits.push((
+            [b[0], b[1] - self.scroll.v.round() as i32, b[2], b[3]],
+            Caret,
+        ))
     }
     /// Left edge and width of the columns: type or location, date, size.
     fn columns(&self, w: i32) -> [(i32, i32); 3] {
@@ -592,7 +615,12 @@ impl App {
         // Search
         let busy = self.mode == Some(Search) || !self.query.is_empty();
         let room = tools[0] - LEFT - 118;
-        let sw = if busy { room * 45 / 100 } else { room * 30 / 100 }.clamp(120, 320);
+        let sw = if busy {
+            room * 45 / 100
+        } else {
+            room * 30 / 100
+        }
+        .clamp(120, 320);
         let sb = [tools[0] - 8 - sw, y, sw, 40];
         c.lens(sb, 20, Glass::BAR);
         c.hits.push((sb, Search));
@@ -613,7 +641,13 @@ impl App {
                 c.rect(b, alpha(self.style.accent(), 60), 15)
             }
             c.button(b, Sym::Tree, "", Deep, false);
-            c.button([sb[0] + sw - 36, y + 5, 30, 30], Sym::Close, "", ClearSearch, false)
+            c.button(
+                [sb[0] + sw - 36, y + 5, 30, 30],
+                Sym::Close,
+                "",
+                ClearSearch,
+                false,
+            )
         }
         // Path
         let ab = [LEFT + 126, y, sb[0] - 8 - LEFT - 126, 40];
@@ -669,7 +703,13 @@ impl App {
                 _ => format!("{title}  ↑"),
             };
             let col = if on { WHITE } else { DIM };
-            c.txt([x, y, bw, 30], &text, SMALL, col, if n == 2 { 2 } else { 0 });
+            c.txt(
+                [x, y, bw, 30],
+                &text,
+                SMALL,
+                col,
+                if n == 2 { 2 } else { 0 },
+            );
             c.hits.push((b, Sort(n)))
         }
     }
@@ -702,7 +742,9 @@ impl App {
         let gap = 14;
         let mut first = list.len() - 1;
         let mut used = list[first].2;
-        while first > 0 && used + gap + list[first - 1].2 + 34 + gap <= room.max(0) || first == 1 && used + gap + 34 <= room {
+        while first > 0 && used + gap + list[first - 1].2 + 34 + gap <= room.max(0)
+            || first == 1 && used + gap + 34 <= room
+        {
             first -= 1;
             used += gap + list[first].2
         }
@@ -732,7 +774,8 @@ impl App {
             } else {
                 c.txt([at + 9, y, len - 14, 40], &name, BODY, strong, 0)
             }
-            c.hits.push((b, if parts.len() == 1 { Address } else { Crumb(n) }));
+            c.hits
+                .push((b, if parts.len() == 1 { Address } else { Crumb(n) }));
             at += len;
             if k < last {
                 c.sym([at, y, gap, 40], Sym::Next, 11, FAINT);
@@ -822,7 +865,13 @@ impl App {
         c.lens(b, 20, Glass::BAR);
         let clip = c.limit([b[0] + 6, b[1], bw - 12, 40]);
         let mut x = b[0] + bw - 5 - tools.len() as i32 * 36;
-        c.txt([b[0] + 18, b[1], x - word_w - b[0] - 22, 40], &text, SMALL, WHITE, 0);
+        c.txt(
+            [b[0] + 18, b[1], x - word_w - b[0] - 22, 40],
+            &text,
+            SMALL,
+            WHITE,
+            0,
+        );
         c.hits.push((b, Idle));
         if let Some((s, a)) = word {
             let b = [x - word_w, b[1] + 5, word_w - 4, 30];
@@ -850,7 +899,11 @@ impl App {
         let y = t[1] + ((t[3] - len) as f32 * self.scroll.v / limit) as i32;
         let hot = self.drag || inside(t, c.mouse);
         let (x, bw) = if hot { (t[0] + 2, 7) } else { (t[0] + 5, 4) };
-        c.rect([x, y, bw, len], if hot { 0xb0ffffff } else { 0x60ffffff }, bw / 2);
+        c.rect(
+            [x, y, bw, len],
+            if hot { 0xb0ffffff } else { 0x60ffffff },
+            bw / 2,
+        );
         c.hits.push((t, Scroll))
     }
     fn caption(&mut self, c: &mut Canvas, w: i32) {
@@ -1015,7 +1068,12 @@ impl App {
                 c.txt(b, tr("Pełne właściwości", "All properties"), BODY, DIM, 1);
                 c.hits.push((b, Sheet))
             }
-            c.pill([x + bw - 136, foot, 112, 36], "OK", Cancel, alpha(accent, 78));
+            c.pill(
+                [x + bw - 136, foot, 112, 36],
+                "OK",
+                Cancel,
+                alpha(accent, 78),
+            );
             return;
         }
         let danger = matches!(a, Erase | EmptyBin);
@@ -1045,7 +1103,10 @@ impl App {
             let text = if danger {
                 tr("Tego nie da się cofnąć.", "This cannot be undone.")
             } else {
-                tr("Możesz to cofnąć: Ctrl+Z.", "You can undo this with Ctrl+Z.")
+                tr(
+                    "Możesz to cofnąć: Ctrl+Z.",
+                    "You can undo this with Ctrl+Z.",
+                )
             };
             c.txt([x + 26, y + 90, bw - 52, 26], text, SMALL, DIM, 0)
         }

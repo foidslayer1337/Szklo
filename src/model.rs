@@ -42,6 +42,34 @@ pub fn extension(p: &Path) -> String {
         .to_string_lossy()
         .to_lowercase()
 }
+/// Local time. Windows is asked for the time zone once per day of the calendar, not per file.
+pub fn local(t: std::time::SystemTime) -> DateTime<Local> {
+    use chrono::{FixedOffset, Offset, Utc};
+    thread_local! {
+        static DAYS: RefCell<std::collections::HashMap<i64, Option<FixedOffset>>> = RefCell::default();
+    }
+    const DAY: i64 = 86400;
+    let utc = DateTime::<Utc>::from(t);
+    let day = utc.timestamp().div_euclid(DAY);
+    let same = DAYS.with(|days| {
+        *days.borrow_mut().entry(day).or_insert_with(|| {
+            let at = |s| {
+                Some(
+                    DateTime::<Utc>::from_timestamp(s, 0)?
+                        .with_timezone(&Local)
+                        .offset()
+                        .fix(),
+                )
+            };
+            // None on the days when the clocks change.
+            at(day * DAY).filter(|a| at(day * DAY + DAY - 1) == Some(*a))
+        })
+    });
+    match same {
+        Some(offset) => DateTime::from_naive_utc_and_offset(utc.naive_utc(), offset),
+        None => utc.with_timezone(&Local),
+    }
+}
 pub fn item(path: PathBuf, m: &fs::Metadata) -> Item {
     let dir = m.is_dir();
     let flags = m.file_attributes();
@@ -54,7 +82,7 @@ pub fn item(path: PathBuf, m: &fs::Metadata) -> Item {
         hidden: flags & 2 != 0,
         cloud: flags & CLOUD != 0,
         size: (!dir).then_some(m.len()),
-        date: m.modified().ok().map(Into::into),
+        date: m.modified().ok().map(local),
         space: None,
         place: None,
         trash: None,

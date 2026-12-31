@@ -236,8 +236,10 @@ fn receive(from: &mut impl Read) -> io::Result<Option<Bitmap>> {
         w,
         h,
         px: data
-            .chunks_exact(4)
-            .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+            .as_chunks()
+            .0
+            .iter()
+            .map(|c| u32::from_le_bytes(*c))
             .collect(),
     }))
 }
@@ -266,8 +268,10 @@ unsafe fn answer() -> io::Result<()> {
         let mut text = vec![0u8; len];
         input.read_exact(&mut text)?;
         let text: Vec<u16> = text
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .as_chunks()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
             .collect();
         let name = std::ffi::OsString::from_wide(&text);
         let image = match head[0] {
@@ -370,13 +374,17 @@ unsafe fn decode(path: &Path, side: i32) -> Option<Bitmap> {
         )
         .ok()?;
     let mut data = vec![0u8; (w * h * 4) as usize];
-    converter.CopyPixels(std::ptr::null(), w * 4, &mut data).ok()?;
+    converter
+        .CopyPixels(std::ptr::null(), w * 4, &mut data)
+        .ok()?;
     Some(Bitmap {
         w: w as i32,
         h: h as i32,
         px: data
-            .chunks_exact(4)
-            .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+            .as_chunks()
+            .0
+            .iter()
+            .map(|c| u32::from_le_bytes(*c))
             .collect(),
     })
 }

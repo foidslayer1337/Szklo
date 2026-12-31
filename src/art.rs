@@ -175,26 +175,42 @@ fn sample(id: usize, x: f32, y: f32) -> u32 {
     }
     0
 }
-/// Premultiplied pixels, 16 samples each.
+/// Premultiplied pixels. Four samples settle the even areas, edges take sixteen.
 pub fn draw(id: usize, side: i32) -> Vec<u32> {
     let step = 6. / side as f32;
+    let at = |x: i32, y: i32| {
+        let coord = |p: i32| (p as f32 + 0.5) * step;
+        sample(id, coord(x), coord(y))
+    };
+    let near = |a: u32, b: u32| {
+        (a == 0) == (b == 0)
+            && [0, 8, 16]
+                .iter()
+                .all(|s| (a >> s & 255).abs_diff(b >> s & 255) < 5)
+    };
     let mut out = Vec::with_capacity((side * side) as usize);
     for y in 0..side {
         for x in 0..side {
+            let quick = [(0, 0), (3, 0), (0, 3), (3, 3)].map(|(i, j)| at(4 * x + i, 4 * y + j));
             let mut sums = [0u32; 4];
-            for j in 0..4 {
-                for i in 0..4 {
-                    let coord = |p: i32| (p as f32 + 0.5) * step;
-                    let rgb = sample(id, coord(4 * x + i), coord(4 * y + j));
-                    if rgb != 0 {
-                        sums[0] += rgb & 255;
-                        sums[1] += (rgb >> 8) & 255;
-                        sums[2] += rgb >> 16;
-                        sums[3] += 255;
-                    }
+            let mut add = |rgb: u32| {
+                if rgb != 0 {
+                    sums[0] += rgb & 255;
+                    sums[1] += (rgb >> 8) & 255;
+                    sums[2] += rgb >> 16;
+                    sums[3] += 255;
                 }
-            }
-            let [b, g, r, a] = sums.map(|v| (v + 8) / 16);
+            };
+            let count = if quick.iter().all(|c| near(*c, quick[0])) {
+                quick.into_iter().for_each(&mut add);
+                4
+            } else {
+                for n in 0..16 {
+                    add(at(4 * x + n % 4, 4 * y + n / 4))
+                }
+                16
+            };
+            let [b, g, r, a] = sums.map(|v| (v + count / 2) / count);
             out.push(a << 24 | r << 16 | g << 8 | b);
         }
     }

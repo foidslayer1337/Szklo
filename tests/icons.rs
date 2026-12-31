@@ -41,7 +41,9 @@ fn worker_returns_transparent_icons_and_exits_on_eof() {
             assert!(image.iter().skip(3).step_by(4).any(|&a| a > 200));
             // Premultiplied: no channel is brighter than its opacity.
             assert!(image
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .all(|p| p[..3].iter().all(|c| *c <= p[3])));
         }
     }
