@@ -360,7 +360,12 @@ fn operations_and_history() {
     });
     assert!(done.made.iter().all(|m| m.1.exists()));
     unsafe {
-        assert_eq!(shell::folder_link(&done.made[1].1), Some(folder.clone()));
+        // Windows may spell the same folder in another way.
+        let target = shell::folder_link(&done.made[1].1).unwrap();
+        assert_eq!(
+            target.canonicalize().unwrap(),
+            folder.canonicalize().unwrap()
+        );
         assert_eq!(shell::folder_link(&done.made[0].1), None);
     }
     run(ops::Op::Erase(vec![one.clone()]));
