@@ -973,10 +973,9 @@ impl App {
                         tr("Skopiowano:", "Copied:")
                     }
                 ),
-                ops::Op::Recycle(p) => format!(
-                    "{} {}",
-                    tr("Przeniesiono do Kosza:", "Moved to the Recycle Bin:"),
-                    p.len()
+                ops::Op::Recycle(_) => format!(
+                    "{} {count}",
+                    tr("Przeniesiono do Kosza:", "Moved to the Recycle Bin:")
                 ),
                 ops::Op::Zip { to, .. } => format!("{} {}", tr("Gotowe:", "Ready:"), label(to)),
                 ops::Op::Unzip { to, .. } => {
@@ -1010,8 +1009,7 @@ impl App {
             }
         } else if ok {
             let back: Vec<PathBuf> = match &done.op {
-                ops::Op::Recycle(p) => p.clone(),
-                ops::Op::Rename(_) | ops::Op::Transfer { cut: true, .. } => {
+                ops::Op::Recycle(_) | ops::Op::Rename(_) | ops::Op::Transfer { cut: true, .. } => {
                     done.made.iter().map(|m| m.0.clone()).collect()
                 }
                 _ => vec![],
@@ -1390,6 +1388,15 @@ impl App {
             Duplicate if real && some => {
                 let paths = self.paths();
                 let dir = paths[0].parent().unwrap_or(&self.path).to_owned();
+                if paths.iter().any(|p| p.parent() != Some(&dir)) {
+                    // One operation has one destination, and copies belong beside their originals.
+                    self.note = tr(
+                        "Zaznacz elementy z jednego folderu",
+                        "Select items from one folder",
+                    )
+                    .into();
+                    return;
+                }
                 let cut = false;
                 self.work(ops::Op::Transfer { paths, dir, cut }, Way::Run)
             }

@@ -353,6 +353,8 @@ fn operations_and_history() {
         ops::undo(0, &done).unwrap();
         assert_eq!(fs::read(&two).unwrap(), b"22");
     }
+    // What was not deleted is no part of the history
+    assert!(ops::run(0, &ops::Op::Recycle(vec![t.0.join("brak.txt")]), &|_| true).is_err());
     // Shortcut
     let done = run(ops::Op::Shortcut {
         paths: vec![one.clone(), folder.clone()],
@@ -430,6 +432,17 @@ fn archives() {
         long.as_bytes()
     );
     assert!(out.join("Paczka/pusty folder").is_dir());
+    // Files of one name from different folders all get in.
+    let (a, b) = (t.file("a/Plik.txt", b"a"), t.file("b/plik.txt", b"b"));
+    let both = t.0.join("oba.zip");
+    let zip = ops::Op::Zip {
+        paths: vec![a, b],
+        to: both.clone(),
+    };
+    ops::run(0, &zip, &|_| true).unwrap();
+    assert!(unzip(&both, &t.0.join("oba"), true));
+    assert_eq!(fs::read(t.0.join("oba/Plik.txt")).unwrap(), b"a");
+    assert_eq!(fs::read(t.0.join("oba/plik (2).txt")).unwrap(), b"b");
     // Cancelling leaves nothing behind.
     assert!(!unzip(&to, &t.0.join("Przerwane"), false));
     assert!(!t.0.join("Przerwane").exists());

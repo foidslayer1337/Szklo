@@ -436,18 +436,22 @@ pub fn valid(name: &str) -> bool {
         && !name.ends_with([' ', '.'])
         && !name.chars().any(|c| c < ' ' || "\\/:*?\"<>|".contains(c))
 }
+/// `name (n)` with the extension at the end.
+pub fn numbered_name(name: &str, n: u32) -> String {
+    let (stem, ext) = match name.rfind('.') {
+        Some(at) if at > 0 => name.split_at(at),
+        _ => (name, ""),
+    };
+    format!("{stem} ({n}){ext}")
+}
 /// `name`, or `name (2)` and so on when that exists.
 pub fn free_name(dir: &Path, name: &str) -> PathBuf {
     let path = dir.join(name);
     if fs::symlink_metadata(&path).is_err() {
         return path;
     }
-    let (stem, ext) = match name.rfind('.') {
-        Some(n) if n > 0 => name.split_at(n),
-        _ => (name, ""),
-    };
     (2..)
-        .map(|n| dir.join(format!("{stem} ({n}){ext}")))
+        .map(|n| dir.join(numbered_name(name, n)))
         .find(|p| fs::symlink_metadata(p).is_err())
         .unwrap()
 }

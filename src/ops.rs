@@ -46,7 +46,6 @@ impl Done {
     pub fn can_undo(&self) -> bool {
         match self.op {
             Op::Erase(_) | Op::Purge(_) | Op::Restore(_) => false,
-            Op::Recycle(ref p) => !p.is_empty(),
             _ => !self.made.is_empty(),
         }
     }
@@ -285,18 +284,30 @@ fn pour(
 }
 fn compress(paths: &[PathBuf], to: fs::File, report: Report) -> Result<(), Fail> {
     use chrono::{Datelike, Timelike};
-    use std::os::windows::fs::MetadataExt;
     use zip::{write::SimpleFileOptions, CompressionMethod};
     let mut files = vec![];
     let mut all = 0;
-    let mut stack: Vec<(PathBuf, String)> =
-        paths.iter().rev().map(|p| (p.clone(), label(p))).collect();
+    let mut stack: Vec<(PathBuf, String)> = vec![];
+    let mut taken = HashSet::new();
+    for p in paths {
+        // Search results from different folders may share a name.
+        let mut name = label(p);
+        for n in 2.. {
+            if taken.insert(name.to_lowercase()) {
+                break;
+            }
+            name = numbered_name(&label(p), n)
+        }
+        stack.push((p.clone(), name))
+    }
+    stack.reverse();
     while let Some((path, name)) = stack.pop() {
         if !report(0) {
             return Err(stopped());
         }
         let m = fs::symlink_metadata(&path)?;
-        if m.file_attributes() & 0x400 != 0 && (m.is_dir() || m.is_symlink()) {
+        // Links and junctions stay out. Cloud folders are real folders.
+        if m.is_symlink() {
             continue;
         }
         if m.is_dir() {
@@ -411,6 +422,7 @@ fn extract_tar(file: &Path, to: &Path, report: Report) -> Result<(), Fail> {
         .arg(file)
         .arg("-C")
         .arg(to)
+        .stdin(std::process::Stdio::null())
         .creation_flags(0x08000000)
         .spawn()?;
     loop {
@@ -529,7 +541,21 @@ fn restore(paths: &[PathBuf]) -> Result<(), Fail> {
 unsafe fn recycle(hwnd: usize, paths: &[PathBuf]) -> Result<Made, Fail> {
     // Szkło asked already. Windows still warns before anything is lost for good.
     let flags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING;
-    shell(hwnd, FO_DELETE, paths, &[], flags)
+    let before: Vec<_> = paths.iter().filter(|p| exists(p)).cloned().collect();
+    if before.is_empty() {
+        return Err(tr("Tych plików już nie ma", "These files no longer exist").into());
+    }
+    shell(hwnd, FO_DELETE, &before, &[], flags)?;
+    // Whoever says no to that warning keeps the file, which must not enter the history.
+    let gone: Made = before
+        .into_iter()
+        .filter(|p| !exists(p))
+        .map(|p| (p.clone(), p))
+        .collect();
+    if gone.is_empty() {
+        return Err(stopped());
+    }
+    Ok(gone)
 }
 pub fn run(hwnd: usize, op: &Op, report: Report) -> Result<Made, Fail> {
     unsafe {
@@ -604,6 +630,9 @@ pub fn undo(hwnd: usize, done: &Done) -> Result<(), Fail> {
             }
             let old: Vec<PathBuf> = done.made.iter().map(|v| v.0.clone()).collect();
             unsafe { shell(hwnd, FO_MOVE, &made, &old, FOF_MULTIDESTFILES)? };
+            if !old.iter().any(|p| exists(p)) {
+                return Err(stopped());
+            }
         }
         Op::Rename(_) => {
             let back: Vec<_> = done
@@ -613,7 +642,7 @@ pub fn undo(hwnd: usize, done: &Done) -> Result<(), Fail> {
                 .collect();
             rename_all(&back)?;
         }
-        Op::Recycle(paths) => restore(paths)?,
+        Op::Recycle(_) => restore(&made)?,
         _ => {
             let left: Vec<_> = made.into_iter().filter(|p| exists(p)).collect();
             if !left.is_empty() {
