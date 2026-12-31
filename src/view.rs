@@ -280,8 +280,6 @@ impl App {
 
     pub fn render(&mut self, c: &mut Canvas, w: i32, h: i32) {
         self.size = (w, h);
-        c.style = self.style;
-        c.blur = self.blur;
         self.arrange(w);
         let limit = self.limit(w, h);
         self.scroll.to = self.scroll.to.clamp(0., limit);

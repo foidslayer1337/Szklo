@@ -1,309 +1,611 @@
 use super::*;
-#[test]
-fn names() {
-    for name in ["..", ".", "a/b", "x.", "a:b", ""] {
-        assert!(!valid(name))
-    }
-    assert!(valid("Łódź 2026.txt"))
+use std::{
+    sync::{Mutex, MutexGuard},
+    time::{Duration, Instant},
+};
+
+/// The language and the listing generation belong to the whole process.
+static ONE: Mutex<()> = Mutex::new(());
+fn alone() -> MutexGuard<'static, ()> {
+    ONE.lock().unwrap_or_else(|e| e.into_inner())
 }
-#[test]
-fn files_and_render() {
+/// A folder that disappears with the test.
+struct Temp(PathBuf);
+impl Temp {
+    fn new(name: &str) -> Self {
+        let nanos = chrono::Local::now().timestamp_nanos_opt().unwrap();
+        let p = std::env::temp_dir().join(format!("szklo-{name}-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(&p).unwrap();
+        Self(p)
+    }
+    fn file(&self, name: &str, data: &[u8]) -> PathBuf {
+        let p = self.0.join(name);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, data).unwrap();
+        p
+    }
+}
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+        let _ = fs::remove_dir_all(self.0.with_extension("cfg"));
+    }
+}
+/// Wine lacks parts of the Shell, among them the contents of the Recycle Bin.
+pub fn wine() -> bool {
+    use windows_sys::Win32::System::LibraryLoader::GetProcAddress;
     unsafe {
-        let root = std::env::temp_dir().join(format!(
-            "szklo-{}-{}",
-            std::process::id(),
-            chrono::Local::now().timestamp_nanos_opt().unwrap()
-        ));
-        fs::create_dir(&root).unwrap();
-        let folder = root.join("Zdjęcia");
-        fs::create_dir(&folder).unwrap();
-        for n in 0..50 {
-            fs::write(root.join(format!("Próba {n:02}.txt")), b"abcd").unwrap()
+        let ntdll = GetModuleHandleW(wide("ntdll.dll").as_ptr());
+        GetProcAddress(ntdll, c"wine_get_version".as_ptr().cast()).is_some()
+    }
+}
+unsafe fn app(t: &Temp) -> App {
+    EN.store(false, Ordering::Relaxed);
+    let mut a = App::new(null_mut(), true);
+    EN.store(false, Ordering::Relaxed);
+    a.config = t.0.with_extension("cfg").join("ustawienia.txt");
+    a.style = Style::default();
+    a.blur = true;
+    (a.hidden, a.sizes, a.pane, a.view) = (false, false, false, 0);
+    a.pins = vec![t.0.clone()];
+    a
+}
+fn settle(a: &mut App) {
+    for _ in 0..600 {
+        a.poll();
+        if a.loading.is_none() && !a.busy {
+            return;
         }
-        let src = root.join("Próba 01.txt");
-        let dest = folder.join("Próba 01.txt");
-        clip::paste(vec![src.clone()], folder.clone(), false).unwrap();
-        assert!(rename(&src, &dest).is_err());
-        assert_eq!(fs::read(&src).unwrap(), b"abcd");
-        assert!(clip::paste(vec![root.clone()], folder.clone(), false).is_err());
-        assert_ne!(
-            SetFileAttributesW(wide(&src).as_ptr(), FILE_ATTRIBUTE_HIDDEN),
-            0
-        );
-        let g = GENERATION.load(Ordering::Relaxed);
-        assert_eq!(total(&root, g), Some(204));
-        assert_eq!(scan(&root, false, false, 0, false, g).unwrap().len(), 50);
-        assert_eq!(scan(&root, true, false, 0, false, g).unwrap().len(), 51);
-        let mut a = App::new(null_mut(), true);
-        a.path = root.clone();
-        a.hidden = true;
-        a.load();
-        for _ in 0..200 {
-            a.poll();
-            if !a.loading {
-                break;
-            }
-            thread::sleep(std::time::Duration::from_millis(10))
+        thread::sleep(Duration::from_millis(5))
+    }
+    panic!("still busy")
+}
+fn open(a: &mut App, p: &Path) {
+    a.go(p.to_owned());
+    settle(a)
+}
+fn names(a: &App) -> Vec<&str> {
+    a.indices.iter().map(|&n| a.items[n].name.as_str()).collect()
+}
+struct Screen(HDC);
+impl Screen {
+    fn new() -> Self {
+        Self(unsafe { CreateCompatibleDC(null_mut()) })
+    }
+    fn frame(&self, a: &mut App, w: i32, h: i32) -> Vec<u8> {
+        unsafe { a.paint(self.0, false, w, h) }
+        a.canvas.as_mut().unwrap().pixels()
+    }
+    /// The damage recorded so far must lead to the same picture as painting everything.
+    fn check(&self, a: &mut App, what: &str) {
+        let (w, h) = (1180, 760);
+        assert!(!a.dirty, "{what} repaints everything");
+        let some = self.frame(a, w, h);
+        a.dirty = true;
+        let all = self.frame(a, w, h);
+        if let Some(n) = some.iter().zip(&all).position(|(a, b)| a != b) {
+            panic!("{what}: pixel {},{}", n as i32 / 4 % w, n as i32 / 4 / w)
         }
-        assert_eq!(a.rows.len(), 51);
-        a.config = root.join("cfg").join("settings.txt");
-        a.pins.clear();
-        a.act(TogglePin);
-        assert_eq!(a.pins, vec![root.clone()]);
-        assert!(fs::read_to_string(&a.config)
-            .unwrap()
-            .contains(&root.display().to_string()));
-        a.act(Unpin(0));
-        assert!(a.pins.is_empty());
-        a.act(Settings);
-        a.act(Language(true));
-        assert_eq!(tr("pl", "en"), "en");
-        assert!(fs::read_to_string(&a.config)
-            .unwrap()
-            .lines()
-            .next()
-            .unwrap()
-            .ends_with("|en"));
-        a.act(Language(false));
-        a.act(Material(2));
-        a.style.shade = 79;
-        a.style.shine = 66;
-        a.save();
-        assert_eq!(
-            Style::parse(
-                fs::read_to_string(&a.config)
-                    .unwrap()
-                    .lines()
-                    .next()
-                    .unwrap()
-            ),
-            a.style
-        );
-        assert_eq!(Style::parse("hs"), Style::default());
-        a.act(IconMode(1));
-        assert!(a.icons.is_some());
-        assert_eq!(
-            Style::parse(
-                fs::read_to_string(&a.config)
-                    .unwrap()
-                    .lines()
-                    .next()
-                    .unwrap()
-            )
-            .icons,
-            1
-        );
-        a.act(IconMode(2));
-        assert!(a.icons.is_none());
-        assert_eq!(a.style.icons, 2);
-        a.act(ResetStyle);
-        assert!(a.icons.is_none());
-        assert_eq!(a.style.icons, 0);
-        assert_eq!(Style::parse("hs|1|32|52|en").icons, 0);
-        a.act(Confirm);
-        a.query = "PRÓBA 1".into();
-        a.filter();
-        a.act(All);
-        assert_eq!(a.sel.len(), 10);
-        assert!(a.paths().iter().all(|p| label(p).contains("Próba 1")));
-        a.act(ClearSearch);
-        assert_eq!(a.rows.len(), 51);
-        fs::remove_file(&a.config).unwrap();
-        fs::remove_dir(root.join("cfg")).unwrap();
-        assert!(a.items[0].dir);
-        a.select(0, false, false);
-        a.select(3, false, true);
-        a.select(8, true, false);
-        assert_eq!(a.sel.len(), 5);
-        let mut c = Canvas::new(null_mut(), 1140, 740, 1., (400, 310)).unwrap();
-        for n in [0, 3, 6, 4, 36, 0] {
-            a.scroll = n;
-            c.begin(n != 0, (400, 310));
-            a.render(&mut c, 1140, 740);
-            c.update(true, n != 0);
-            let mut check = Canvas::new(null_mut(), 1140, 740, 1., (400, 310)).unwrap();
-            check.begin(false, (400, 310));
-            a.render(&mut check, 1140, 740);
-            check.update(true, false);
-            assert!(c.pixels() == check.pixels(), "scroll {n}");
+    }
+    fn same(&self, a: &mut App, before: &[u8], what: &str) {
+        let now = self.frame(a, 1180, 760);
+        if let Some(n) = now.iter().zip(before).position(|(a, b)| a != b) {
+            panic!("{what}: pixel {},{}", n / 4 % 1180, n / 4 / 1180)
         }
-        assert!(a.icons.is_none());
-        a.drop_on = Some(Row(0));
-        c.begin(false, (400, 310));
-        a.render(&mut c, 1140, 740);
-        c.update(true, false);
-        if let Some(p) = std::env::var_os("SZKLO_TEST_FRAME") {
-            fs::write(p, c.pixels()).unwrap()
+    }
+}
+impl Drop for Screen {
+    fn drop(&mut self) {
+        unsafe {
+            DeleteDC(self.0);
         }
-        a.drop_on = None;
-        for (width, height, dpi) in [
-            (810, 510, 1.0),
-            (1140, 740, 1.25),
-            (1280, 920, 1.5),
-            (810, 510, 2.0),
-        ] {
-            let mut canvas = Canvas::new(
-                null_mut(),
-                (width as f32 * dpi) as i32,
-                (height as f32 * dpi) as i32,
-                dpi,
-                (0, 0),
-            )
-            .unwrap();
-            canvas.begin(false, (0, 0));
-            a.render(&mut canvas, width, height);
-            canvas.update(true, false);
-            let caps: Vec<_> = canvas
-                .hits
-                .iter()
-                .filter(|(_, key)| matches!(key, Min | Max | Close))
-                .collect();
-            assert_eq!(caps.len(), 3);
-            assert!(caps.windows(2).all(|p| p[0].0[0] + p[0].0[2] <= p[1].0[0]));
-            a.scroll = 2;
-            canvas.begin(true, (0, 0));
-            a.render(&mut canvas, width, height);
-            canvas.update(true, true);
-        }
-        a.select(0, false, false);
-        a.act(OpenWith);
-        assert!(a.chooser.is_none());
-        a.select(1, false, false);
-        a.menu = Some((220, 330));
-        c.begin(false, (0, 0));
-        a.render(&mut c, 1140, 740);
-        assert!(c.hits.iter().any(|(_, act)| *act == OpenWith));
-        a.act(OpenWith);
-        for _ in 0..500 {
-            a.poll();
-            c.begin(false, (0, 0));
-            a.render(&mut c, 1140, 740);
-            if c.hits.iter().any(|(_, act)| *act == UseApp(0)) {
-                break;
-            }
-            thread::sleep(std::time::Duration::from_millis(10))
-        }
-        assert!(c.hits.iter().any(|(_, act)| *act == UseApp(0)));
-        assert!(c.hits.iter().any(|(_, act)| *act == BrowseApp));
-        c.update(true, false);
-        if let Some(p) = std::env::var_os("SZKLO_OPEN_FRAME") {
-            fs::write(p, c.pixels()).unwrap()
-        }
-        a.key(27);
-        assert!(a.chooser.is_none() && a.dialog.is_none());
-        a.select(0, false, false);
-        a.select(3, false, true);
-        a.select(8, true, false);
-        a.act(OpenWith);
-        assert!(a.chooser.is_none());
-        a.scroll = 2;
-        a.refresh();
-        for _ in 0..200 {
-            a.poll();
-            if !a.loading {
-                break;
-            }
-            thread::sleep(std::time::Duration::from_millis(10))
-        }
-        assert_eq!(a.sel.len(), 5);
-        assert_eq!(a.scroll, 2);
-        a.add_tab(folder.clone());
-        assert_eq!(a.active, 1);
-        assert_eq!(a.tab_path(0), root.as_path());
-        a.cycle(true);
-        assert_eq!(a.path, root);
-        assert_eq!(a.tab_path(1), folder.as_path());
-        c.begin(false, (0, 0));
-        a.render(&mut c, 1140, 740);
-        a.hits = c.hits.clone();
-        let tab = a.destination((368, 22)).unwrap();
-        assert_eq!(tab.1, folder);
-        assert!(a.destination((36, 22)).is_none());
-        a.close_tab(1);
-        assert_eq!(a.tabs.len(), 1);
-        a.edit(Address, "Łódź".into());
-        a.key(35);
-        a.key(37);
-        a.insert("a");
-        assert_eq!(a.input, "Łódaź");
-        a.key(8);
-        assert_eq!(a.input, "Łódź");
-        a.act(Cancel);
-        let (tx, rx) = channel();
-        let p = root.clone();
-        let g = GENERATION.load(Ordering::Relaxed);
-        let watcher = thread::spawn(move || watch(&p, g, Wake(tx, 0)));
-        let mut received = false;
-        for i in 0..15 {
-            thread::sleep(std::time::Duration::from_millis(80));
-            fs::write(root.join(format!("watch-{i}.txt")), b"").unwrap();
-            if matches!(
-                rx.recv_timeout(std::time::Duration::from_millis(80)),
-                Ok(Event::Changed(_))
-            ) {
-                received = true;
-                break;
-            }
-        }
-        assert!(received);
-        a.downloads = root.clone();
-        a.load();
-        for _ in 0..200 {
-            a.poll();
-            if !a.loading {
-                break;
-            }
-            thread::sleep(std::time::Duration::from_millis(10))
-        }
-        assert!(a.rows[0].1);
-        assert_eq!(group(&a.items[0]), tr("Dzisiaj", "Today"));
-        watcher.join().unwrap();
-        fs::remove_dir_all(root).unwrap()
     }
 }
 
+#[test]
+fn file_names() {
+    for name in ["..", ".", "a/b", "x.", "a:b", "", "con", "LPT1.txt", "a "] {
+        assert!(!valid(name), "{name:?}")
+    }
+    for name in ["Łódź 2026.txt", ".gitignore", "console.txt"] {
+        assert!(valid(name), "{name:?}")
+    }
+    let t = Temp::new("free");
+    assert_eq!(free_name(&t.0, "a.txt"), t.0.join("a.txt"));
+    t.file("a.txt", b"");
+    assert_eq!(free_name(&t.0, "a.txt"), t.0.join("a (2).txt"));
+    t.file(".env", b"");
+    assert_eq!(free_name(&t.0, ".env"), t.0.join(".env (2)"));
+}
+#[test]
+fn queries() {
+    let hit = |q: &str, name: &str| Query::new(q).matches(name);
+    assert!(hit("PRÓBA 1", "Moja próba nr 1.txt"));
+    assert!(hit("*.png", "Zdjęcie.PNG"));
+    assert!(!hit("*.png", "png.txt"));
+    assert!(hit("foto?.jpg", "foto7.jpg"));
+    assert!(!hit("foto?.jpg", "foto77.jpg"));
+    assert!(hit("", "cokolwiek"));
+}
+#[test]
+fn natural_order() {
+    let mut v = ["plik 10", "Łąka", "plik 9", "lama", "zebra"];
+    v.sort_by_key(|n| sort_key(n));
+    let at = |n: &str| v.iter().position(|v| *v == n).unwrap();
+    assert!(at("lama") < at("plik 9") && at("plik 10") < at("zebra"));
+    if !wine() {
+        assert!(at("plik 9") < at("plik 10"));
+    }
+}
+#[test]
+fn text_field() {
+    unsafe {
+        let mut f = Field::new("Łódź".into());
+        f.key(null_mut(), 35, false, false);
+        f.key(null_mut(), 37, false, false);
+        f.insert("a");
+        assert_eq!(f.text, "Łódaź");
+        f.key(null_mut(), 8, false, false);
+        assert_eq!(f.text, "Łódź");
+        f.key(null_mut(), 36, false, false);
+        f.key(null_mut(), 39, false, true);
+        f.insert("B");
+        assert_eq!(f.text, "Bódź");
+        let mut f = Field::stem("raport.final.pdf".into());
+        f.insert("x");
+        assert_eq!(f.text, "x.pdf");
+        let mut f = Field::new("ala ma kota".into());
+        f.key(null_mut(), 35, false, false);
+        f.key(null_mut(), 8, true, false);
+        assert_eq!(f.text, "ala ma ");
+    }
+}
+#[test]
+fn settings() {
+    // Every format this program has written so far still loads.
+    assert_eq!(Style::parse("hs"), Style::default());
+    assert_eq!(Style::parse("|1|40|60|en").mode, 1);
+    let s = Style::parse("|2|79|66|1|pl");
+    assert_eq!((s.mode, s.shade, s.shine, s.icons), (2, 79, 66, 1));
+    assert_eq!(s.bend, Style::default().bend);
+    assert_eq!(Style::parse("|9|400|-1|7|x|y|z"), Style::default());
+
+    let _one = alone();
+    let t = Temp::new("cfg");
+    unsafe {
+        let mut a = app(&t);
+        a.pins.clear();
+        open(&mut a, &t.0);
+        a.act(TogglePin);
+        assert_eq!(a.pins, vec![t.0.clone()]);
+        a.act(Settings);
+        a.act(Language(true));
+        assert_eq!(tr("pl", "en"), "en");
+        a.act(Material(2));
+        a.style.shade = 79;
+        a.style.bend = 11;
+        a.act(IconMode(2));
+        a.save();
+        let text = fs::read_to_string(&a.config).unwrap();
+        let line = text.lines().next().unwrap();
+        assert_eq!(Style::parse(line), a.style);
+        assert_eq!(line.split('|').nth(5), Some("en"));
+        assert!(text.contains(&t.0.display().to_string()));
+        a.act(Language(false));
+        a.act(ResetStyle);
+        assert_eq!(a.style, Style::default());
+        a.act(Unpin(0));
+        assert!(a.pins.is_empty());
+    }
+}
+#[test]
+fn listing_and_selection() {
+    let _one = alone();
+    let t = Temp::new("list");
+    let folder = t.0.join("Zdjęcia");
+    fs::create_dir(&folder).unwrap();
+    for n in 0..50 {
+        t.file(&format!("Próba {n:02}.txt"), b"abcd");
+    }
+    let secret = t.0.join("Próba 01.txt");
+    unsafe {
+        assert_ne!(
+            SetFileAttributesW(wide(&secret).as_ptr(), FILE_ATTRIBUTE_HIDDEN),
+            0
+        );
+        assert_eq!(total(&t.0, &|| false), Some(200));
+        assert_eq!(total(&t.0, &|| true), None);
+        let mut a = app(&t);
+        open(&mut a, &t.0);
+        assert_eq!(a.indices.len(), 50);
+        a.act(Hidden);
+        settle(&mut a);
+        assert_eq!(a.indices.len(), 51);
+        assert!(a.items[a.indices[0]].dir);
+        a.query = "PRÓBA 1".into();
+        a.filter();
+        a.act(All);
+        assert_eq!(a.sel.len(), 14);
+        a.act(ClearSearch);
+        assert_eq!(a.indices.len(), 51);
+        a.select(0, false, false);
+        a.select(3, false, true);
+        a.select(8, true, false);
+        assert_eq!(a.sel.len(), 5);
+        let kept = a.paths();
+        a.refresh();
+        settle(&mut a);
+        assert_eq!(a.paths(), kept);
+        a.act(Invert);
+        assert_eq!(a.sel.len(), 46);
+        // Sorting keeps folders first and the selection.
+        a.act(Sort(2));
+        assert_eq!(a.sel.len(), 46);
+        assert!(a.items[a.indices[0]].dir);
+        // The search below folders finds what the listing does not show.
+        t.file("Zdjęcia/głębiej/próba w środku.txt", b"x");
+        a.edit(Search, Field::new("środku".into()));
+        a.act(Deep);
+        settle(&mut a);
+        assert_eq!(names(&a), ["próba w środku.txt"]);
+        a.act(ClearSearch);
+        settle(&mut a);
+        assert_eq!(a.indices.len(), 51);
+        // Tabs keep their own folder.
+        a.add_tab(folder.clone());
+        settle(&mut a);
+        assert_eq!((a.active, a.tab_path(0)), (1, t.0.as_path()));
+        a.cycle(true);
+        assert_eq!(a.path, t.0);
+        a.close_tab(1);
+        assert_eq!(a.tabs.len(), 1);
+        a.act(Reopen);
+        assert_eq!(a.path, folder);
+    }
+}
+#[test]
+fn operations_and_history() {
+    let _one = alone();
+    let t = Temp::new("ops");
+    let one = t.file("jeden.txt", b"1");
+    let two = t.file("dwa.txt", b"22");
+    let folder = t.0.join("Cel");
+    fs::create_dir(&folder).unwrap();
+    let run = |op: ops::Op| {
+        let made = ops::run(0, &op, &|_| true).unwrap();
+        ops::Done { op, made }
+    };
+    unsafe {
+        windows_sys::Win32::System::Ole::OleInitialize(null());
+    }
+    // Copy next to the original
+    let done = run(ops::Op::Transfer {
+        paths: vec![one.clone(), two.clone()],
+        dir: t.0.clone(),
+        cut: false,
+    });
+    assert_eq!(done.made.len(), 2);
+    assert_eq!(fs::read(t.0.join("dwa (2).txt")).unwrap(), b"22");
+    ops::undo(0, &done).unwrap();
+    assert!(!t.0.join("dwa (2).txt").exists() && two.exists());
+    // Move and back
+    let done = run(ops::Op::Transfer {
+        paths: vec![one.clone(), two.clone()],
+        dir: folder.clone(),
+        cut: true,
+    });
+    assert!(!one.exists() && folder.join("jeden.txt").exists());
+    ops::undo(0, &done).unwrap();
+    assert!(one.exists() && two.exists() && !folder.join("jeden.txt").exists());
+    // A folder cannot go into itself
+    assert!(ops::run(
+        0,
+        &ops::Op::Transfer {
+            paths: vec![t.0.clone()],
+            dir: folder.clone(),
+            cut: false,
+        },
+        &|_| true
+    )
+    .is_err());
+    // Renaming never replaces, and swapping names works
+    assert!(rename(&one, &two).is_err());
+    let done = run(ops::Op::Rename(vec![
+        (one.clone(), two.clone()),
+        (two.clone(), one.clone()),
+    ]));
+    assert_eq!(fs::read(&one).unwrap(), b"22");
+    ops::undo(0, &done).unwrap();
+    assert_eq!(fs::read(&one).unwrap(), b"1");
+    let list = ops::numbered(&[one.clone(), two.clone()], "foto");
+    assert_eq!(label(&list[1].1), "foto (2).txt");
+    // Recycle
+    let done = run(ops::Op::Recycle(vec![two.clone()]));
+    assert!(!two.exists() && done.can_undo());
+    if !wine() {
+        ops::undo(0, &done).unwrap();
+        assert_eq!(fs::read(&two).unwrap(), b"22");
+    }
+    // Shortcut
+    let done = run(ops::Op::Shortcut {
+        paths: vec![one.clone(), folder.clone()],
+        dir: t.0.clone(),
+    });
+    assert!(done.made.iter().all(|m| m.1.exists()));
+    unsafe {
+        assert_eq!(shell::folder_link(&done.made[1].1), Some(folder.clone()));
+        assert_eq!(shell::folder_link(&done.made[0].1), None);
+    }
+    run(ops::Op::Erase(vec![one.clone()]));
+    assert!(!one.exists());
+}
+#[test]
+fn archives() {
+    let t = Temp::new("zip");
+    let long = "zażółć gęślą jaźń\n".repeat(4000);
+    t.file("Paczka/głęboko/tekst.txt", long.as_bytes());
+    t.file("Paczka/pusty.txt", b"");
+    fs::create_dir(t.0.join("Paczka/pusty folder")).unwrap();
+    let to = t.0.join("Paczka.zip");
+    let zip = ops::Op::Zip {
+        paths: vec![t.0.join("Paczka")],
+        to: to.clone(),
+    };
+    ops::run(0, &zip, &|_| true).unwrap();
+    assert!(fs::metadata(&to).unwrap().len() < long.len() as u64 / 5);
+    // An existing archive stays as it is.
+    assert!(ops::run(0, &zip, &|_| true).is_err());
+    let out = t.0.join("Wypakowane");
+    let unzip = |file: &Path, to: &Path, go: bool| {
+        let op = ops::Op::Unzip {
+            file: file.to_owned(),
+            to: to.to_owned(),
+        };
+        ops::run(0, &op, &|_| go).map_err(|e| println!("{e}")).is_ok()
+    };
+    assert!(unzip(&to, &out, true));
+    assert_eq!(
+        fs::read(out.join("Paczka/głęboko/tekst.txt")).unwrap(),
+        long.as_bytes()
+    );
+    assert!(out.join("Paczka/pusty folder").is_dir());
+    // Cancelling leaves nothing behind.
+    assert!(!unzip(&to, &t.0.join("Przerwane"), false));
+    assert!(!t.0.join("Przerwane").exists());
+    // Entries cannot leave the target folder.
+    let evil = t.0.join("zly.zip");
+    {
+        use std::io::Write;
+        let mut z = zip::ZipWriter::new(fs::File::create(&evil).unwrap());
+        for name in ["../ucieczka.txt", "ok.txt:strumien", "dobry.txt"] {
+            z.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            z.write_all(b"x").unwrap()
+        }
+        z.finish().unwrap();
+    }
+    assert!(unzip(&evil, &t.0.join("a/../Zly"), true));
+    assert!(!t.0.join("ucieczka.txt").exists());
+    let left: Vec<_> = fs::read_dir(t.0.join("Zly")).unwrap().flatten().collect();
+    assert_eq!(left.len(), 1);
+}
+#[test]
+fn damage_repaints_exactly() {
+    let _one = alone();
+    let t = Temp::new("paint");
+    for n in 0..80 {
+        t.file(&format!("Dokument {n:02}.{}", ["txt", "png", "zip"][n % 3]), b"abcd");
+    }
+    unsafe {
+        let mut a = app(&t);
+        a.find_drives();
+        thread::sleep(Duration::from_millis(200));
+        open(&mut a, &t.0);
+        a.enter.snap(1.);
+        let s = Screen::new();
+        for view in 0..4 {
+            a.act(View(view));
+            a.scroll.snap(0.);
+            a.dirty = true;
+            // Let the width of the pill and the tab marker settle.
+            for _ in 0..80 {
+                s.frame(&mut a, 1180, 760);
+                a.tick(0.05)
+            }
+            a.dirty = true;
+            s.frame(&mut a, 1180, 760);
+            for at in [40., 233., 700.] {
+                a.scroll.v = a.scroll.to;
+                a.scroll.to = at;
+                a.tick(0.02);
+                s.check(&mut a, &format!("view {view}, scrolling to {at}"))
+            }
+            a.scroll.snap(a.scroll.to);
+            a.dirty = true;
+            s.frame(&mut a, 1180, 760);
+            for p in [
+                (600, 300),
+                (600, 420),
+                (420, 72),
+                (900, 72),
+                (1100, 72),
+                (60, 150),
+                (620, 726),
+                (1120, 20),
+                (300, 26),
+                (1176, 300),
+            ] {
+                a.hover(p);
+                s.check(&mut a, &format!("view {view}, pointer at {p:?}"))
+            }
+        }
+        // Handing the buffer back and growing the window start over.
+        a.scroll.snap(0.);
+        a.dirty = true;
+        let before = s.frame(&mut a, 1180, 760);
+        a.canvas = None;
+        s.same(&mut a, &before, "a new buffer");
+        s.frame(&mut a, 1000, 600);
+        s.frame(&mut a, 1180, 760);
+        for _ in 0..80 {
+            a.tick(0.05)
+        }
+        s.same(&mut a, &before, "the old size");
+    }
+}
+#[test]
+fn every_view_at_every_size() {
+    let _one = alone();
+    let t = Temp::new("sizes");
+    for n in 0..30 {
+        t.file(&format!("Plik o całkiem długiej nazwie numer {n}.txt"), b"abcd");
+    }
+    unsafe {
+        let mut a = app(&t);
+        open(&mut a, &t.0);
+        a.enter.snap(1.);
+        a.select(3, false, false);
+        let s = Screen::new();
+        for (w, h, dpi) in [
+            (820, 520, 1.),
+            (1180, 760, 1.25),
+            (1400, 920, 1.5),
+            (820, 520, 2.),
+            (1180, 760, 3.),
+        ] {
+            a.scale = dpi;
+            for view in 0..4 {
+                a.view = view;
+                a.pane = view == 2;
+                let full = ((w as f32 * dpi) as i32, (h as f32 * dpi) as i32);
+                a.dirty = true;
+                s.frame(&mut a, full.0, full.1);
+                let caps: Vec<Box4> = [Min, Max, Close]
+                    .iter()
+                    .map(|k| a.hits.iter().find(|(_, a)| a == k).unwrap().0)
+                    .collect();
+                assert!(caps.windows(2).all(|p| p[0][0] + p[0][2] <= p[1][0]));
+                assert!(caps[2][0] + caps[2][2] <= w);
+                for sheet in [Settings, Rename, Peek, Delete] {
+                    a.show(sheet);
+                    a.dirty = true;
+                    s.frame(&mut a, full.0, full.1);
+                    for (b, act) in &a.hits {
+                        if !matches!(act, Cancel | Empty) {
+                            assert!(
+                                b[0] >= 0 && b[1] >= 0 && b[0] + b[2] <= w && b[1] + b[3] <= h,
+                                "{w}x{h}: control outside the window"
+                            )
+                        }
+                    }
+                    a.act(Cancel)
+                }
+                a.popup(menu::Kind::Context, (w - 5, h - 5));
+                s.frame(&mut a, full.0, full.1);
+                assert!(a.hits.iter().all(|(b, _)| b[1] + b[3] <= h + 1));
+                a.act(Cancel)
+            }
+        }
+    }
+}
+#[test]
+fn watcher_reports_changes() {
+    let t = Temp::new("watch");
+    let (tx, rx) = channel();
+    let w = Watcher::new(t.0.clone(), Wake(tx, 0));
+    let seen = (0..25).any(|i| {
+        thread::sleep(Duration::from_millis(60));
+        t.file(&format!("nowy-{i}.txt"), b"");
+        matches!(
+            rx.recv_timeout(Duration::from_millis(80)),
+            Ok(Event::Changed(_))
+        )
+    });
+    assert!(seen);
+    // Ending it must not block, or closing a folder would.
+    let start = Instant::now();
+    drop(w);
+    assert!(start.elapsed() < Duration::from_millis(500));
+}
 #[test]
 fn shell_drag() {
     unsafe {
         assert!(windows_sys::Win32::System::Ole::OleInitialize(null()) >= 0);
-        let dir = std::env::temp_dir().join(format!(
-            "szklo-ole-{}-{}",
-            std::process::id(),
-            chrono::Local::now().timestamp_nanos_opt().unwrap()
-        ));
-        let target = dir.join("dest");
-        fs::create_dir_all(&target).unwrap();
-        let p = dir.join("test.txt");
-        fs::write(&p, "drag").unwrap();
+        let t = Temp::new("ole");
+        let target = t.0.join("dest");
+        fs::create_dir(&target).unwrap();
+        let p = t.file("test.txt", b"drag");
         preview::check(&p);
-        drag::probe(&target, &p).unwrap();
+        if !wine() {
+            drag::probe(&target, &p).unwrap();
+        }
         windows_sys::Win32::System::Ole::OleUninitialize();
-        fs::remove_dir_all(dir).unwrap()
     }
 }
-
 #[test]
-fn embedded_icons() {
+fn artwork() {
+    for side in [16, 23, 52, 144] {
+        let all: Vec<Vec<u32>> = (0..19).map(|n| art::draw(n, side)).collect();
+        for (n, a) in all.iter().enumerate() {
+            assert_eq!(a.len() as i32, side * side);
+            assert!(a.iter().any(|p| p >> 24 == 255) && a.iter().any(|p| p >> 24 == 0));
+            assert!(all[..n].iter().all(|b| a != b), "{n} repeats")
+        }
+    }
+    assert_eq!(art::kind("pdf", false, false), 8);
+    assert_eq!(art::kind("xlsx", false, false), 10);
+    assert_eq!(art::kind("xyz", false, false), 18);
+}
+/// Pictures for looking at: `SZKLO_FRAMES=<folder> cargo test frames`.
+#[test]
+fn frames() {
+    let Some(out) = std::env::var_os("SZKLO_FRAMES").filter(|v| !v.is_empty()) else {
+        return;
+    };
+    let _one = alone();
+    let t = Temp::new("frames");
     unsafe {
-        let mut c = Canvas::new(null_mut(), 19 * 48, 56, 1., (-1, -1)).unwrap();
-        c.begin(false, (-1, -1));
-        for id in 0..19 {
-            assert!(c.embedded(id, 4 + 48 * id as i32, 8, 40));
-        }
-        c.update(false, false);
-        if let Some(p) = std::env::var_os("SZKLO_ATLAS") {
-            fs::write(p, c.pixels()).unwrap()
-        }
-        let mut unique = BTreeSet::new();
-        for id in 0..19 {
-            let mut buf = vec![];
-            for row in c.pixels().as_chunks::<{ 19 * 48 * 4 }>().0 {
-                buf.extend_from_slice(&row[id * 192..(id + 1) * 192]);
+        let mut a = app(&t);
+        a.pins = vec![
+            known(&FOLDERID_Desktop, "Desktop"),
+            known(&FOLDERID_Downloads, "Downloads"),
+            known(&FOLDERID_Documents, "Documents"),
+            known(&FOLDERID_Pictures, "Pictures"),
+            known(&FOLDERID_Music, "Music"),
+        ];
+        let from = std::env::var_os("SZKLO_FOLDER").map_or(t.0.clone(), PathBuf::from);
+        open(&mut a, &from);
+        let s = Screen::new();
+        let dpi = 1.5;
+        a.scale = dpi;
+        let (w, h) = ((1180. * dpi) as i32, (760. * dpi) as i32);
+        let save = |a: &mut App, name: &str| {
+            for _ in 0..150 {
+                a.poll();
+                a.tick(0.05);
+                a.dirty = true;
+                s.frame(a, w, h);
+                thread::sleep(Duration::from_millis(8))
             }
-            assert!(unique.insert(buf));
-        }
-        assert_eq!(builtin::kind("pdf", false, false), 8);
-        assert_eq!(builtin::kind("xlsx", false, false), 10);
-        assert_eq!(builtin::kind("xyz", false, false), 18);
+            let data = s.frame(a, w, h);
+            fs::write(PathBuf::from(&out).join(format!("{name}.{w}x{h}.bgra")), data).unwrap()
+        };
+        a.select(1, false, false);
+        save(&mut a, "list");
+        a.popup(menu::Kind::Context, (560, 250));
+        save(&mut a, "menu");
+        a.act(Cancel);
+        a.act(View(3));
+        a.pane = true;
+        a.act(All);
+        a.select(a.indices[a.indices.len() - 3], false, false);
+        a.scroll.snap(330.);
+        save(&mut a, "photos");
+        a.pane = false;
+        a.act(Settings);
+        save(&mut a, "settings");
+        a.act(Cancel);
+        a.act(Peek);
+        save(&mut a, "peek");
     }
 }

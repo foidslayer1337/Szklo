@@ -279,7 +279,7 @@ fn pour(
         }
     }
 }
-fn compress(paths: &[PathBuf], to: &Path, report: Report) -> Result<(), Fail> {
+fn compress(paths: &[PathBuf], to: fs::File, report: Report) -> Result<(), Fail> {
     use chrono::{Datelike, Timelike};
     use std::os::windows::fs::MetadataExt;
     use zip::{write::SimpleFileOptions, CompressionMethod};
@@ -303,9 +303,7 @@ fn compress(paths: &[PathBuf], to: &Path, report: Report) -> Result<(), Fail> {
         all += m.len();
         files.push((path, name, m))
     }
-    let mut out = zip::ZipWriter::new(std::io::BufWriter::new(
-        fs::OpenOptions::new().write(true).create_new(true).open(to)?,
-    ));
+    let mut out = zip::ZipWriter::new(std::io::BufWriter::new(to));
     let mut done = 0;
     for (path, name, m) in files {
         let packed = matches!(
@@ -481,7 +479,9 @@ pub fn run(hwnd: usize, op: &Op, report: Report) -> Result<Made, Fail> {
             }
             Op::Rename(list) => rename_all(list),
             Op::Zip { paths, to } => {
-                if let Err(e) = compress(paths, to, report) {
+                // Fails for an existing file, which then stays as it is.
+                let file = fs::OpenOptions::new().write(true).create_new(true).open(to)?;
+                if let Err(e) = compress(paths, file, report) {
                     let _ = fs::remove_file(to);
                     return Err(e);
                 }

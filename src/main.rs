@@ -157,14 +157,19 @@ impl App {
         let top = |hits: &[(Box4, Act)], p| {
             hits.iter()
                 .rposition(|(b, _)| inside(*b, p))
-                .map(|n| hits[n].0)
+                .map(|n| hits[n])
         };
         let (a, b) = (top(&self.hits, self.mouse), top(&self.hits, to));
         self.mouse = to;
         if a == b {
             return false;
         }
-        for [x, y, w, h] in [a, b].into_iter().flatten() {
+        for (b, act) in [a, b].into_iter().flatten() {
+            // A tile reaches further below the bars than its clickable part.
+            let [x, y, w, h] = match act {
+                Act::Row(n) => self.spot(n).unwrap_or(b),
+                _ => b,
+            };
             // Only controls light up. The large areas behind them do not.
             if w < self.size.0 {
                 self.touch([x - 2, y - 2, w + 4, h + 4])
@@ -201,6 +206,8 @@ impl App {
         let Some(mut c) = c else {
             return;
         };
+        // The background is painted before `render` starts.
+        (c.style, c.blur) = (self.style, self.blur);
         let (lw, lh) = ((w as f32 / s) as i32, (h as f32 / s) as i32);
         let damage = std::mem::take(&mut self.damage);
         if std::mem::take(&mut self.dirty) {
@@ -779,5 +786,4 @@ fn main() {
     }
 }
 #[cfg(test)]
-#[cfg(any())]
 mod tests;

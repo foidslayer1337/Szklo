@@ -269,7 +269,7 @@ impl App {
             let mut lines = data.lines();
             if let Some(line) = lines.next() {
                 let parts: Vec<&str> = line.split('|').collect();
-                EN.store(parts.get(5) == Some(&"en"), Ordering::Relaxed);
+                EN.store(parts.contains(&"en"), Ordering::Relaxed);
                 style = Style::parse(line);
                 hidden = parts[0].contains('h');
                 sizes = parts[0].contains('s');
@@ -428,7 +428,9 @@ impl App {
         let mut tabs = vec![];
         let mut active = 0;
         for line in lines.take(40) {
-            let (mark, path) = line.split_at(line.len().min(1));
+            let Some((mark, path)) = line.split_at_checked(1) else {
+                continue;
+            };
             // A network folder that is gone would block the start.
             let path = PathBuf::from(path);
             let local = !path.as_os_str().as_encoded_bytes().starts_with(b"\\\\");

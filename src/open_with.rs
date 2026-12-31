@@ -308,7 +308,7 @@ mod tests {
                 .map(|(name, _)| name)
                 .collect();
             println!("Text handlers: {names:?}");
-            assert!(!names.is_empty());
+            assert!(!names.is_empty() || crate::tests::wine());
             assert_eq!(
                 names
                     .iter()

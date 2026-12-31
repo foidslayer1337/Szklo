@@ -119,7 +119,7 @@ impl App {
                 item(Sym::OpenTab, tr("Nowa karta", "New tab"), "Ctrl+T", NewTab),
                 item(
                     Sym::Undo,
-                    tr("Przywróć zamkniętą kartę", "Reopen closed tab"),
+                    tr("Przywróć kartę", "Reopen tab"),
                     "Ctrl+Shift+T",
                     Reopen,
                 ),
@@ -208,7 +208,7 @@ impl App {
                 ),
                 item(
                     Sym::Undo,
-                    tr("Przywróć zamkniętą kartę", "Reopen closed tab"),
+                    tr("Przywróć kartę", "Reopen tab"),
                     "Ctrl+Shift+T",
                     Reopen,
                 ),
